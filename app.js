@@ -1,5 +1,5 @@
 'use strict';
-const VER='v16 · 30 nov. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
+const VER='v18 · 30 nov. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
 const DRV_URL=''; // Optionnel : colle ici l'URL de ton Google Apps Script (sinon renseigne-la dans Réglages)
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -59,19 +59,123 @@ function parseCSV(t){
   if(f||r.length){r.push(f);rows.push(r)}
   return rows.filter(r=>r.some(x=>x.trim()));
 }
-const H={hanzi:['hanzi','chinese','chinois','caractere','caractère','character','characters','word','mot','漢字','汉字','中文','字'],pinyin:['pinyin','拼音'],zhuyin:['zhuyin','bopomofo','注音'],tags:['tags','tag','lesson','leçon','lecon','unit','category','catégorie','categorie','etiquettes','étiquettes'],meaning:['meaning','english','anglais','definition','définition','translation','traduction','sens','français','francais','french','gloss']};
+const H={
+  hanzi:/^(hanzi|chinese|chinois|caract[eè]re?s?|characters?|word|mot|漢字|汉字|正體中文|繁體中文|中文|字)$|正體中文|繁體中文|\(zh[-_]?tw\)/i,
+  pinyin:/^(pinyin|拼音)$|拼音|\(pinyin\)/i,
+  zhuyin:/^(zhuyin|bopomofo|注音)$|注音|\(zhuyin\)/i,
+  tags:/^(tags?|lesson|le[cç]on|unit|category|cat[eé]gorie|[eé]tiquettes?)$/i,
+  meaning:/^(meaning|english|anglais|英文|英語|英语|d[eé]finition|translation|traduction|sens|fran[cç]ais|french|gloss|en)$|英文|英語|\(en\)/i
+};
 function toCards(rows,deck){
   const h=rows[0].map(x=>String(x??'').trim().toLowerCase()),ix={};let hasH=false;
-  for(const k in H){const i=h.findIndex(x=>H[k].includes(x));if(i>=0){ix[k]=i;hasH=true}}
-  if(!hasH)Object.assign(ix,{hanzi:0,pinyin:1,zhuyin:2,tags:3,meaning:4});
+  for(const k in H){const i=h.findIndex(x=>H[k].test(x));if(i>=0){ix[k]=i;hasH=true}}
+  if(!hasH)Object.assign(ix,h.length===3?{hanzi:0,pinyin:1,meaning:2}:{hanzi:0,pinyin:1,zhuyin:2,tags:3,meaning:4});
   if(ix.hanzi==null)ix.hanzi=0;
   const les=/^(lesson|leçon|lecon|unit)$/.test(h[ix.tags]??''),tv=v=>les&&/^\d+$/.test(v)?h[ix.tags]+' '+v:v; // colonne « Lesson » = 9 → tag « lesson 9 »
   const seen={}; // un même mot présent deux fois dans le deck garde une progression séparée (id « …#2 »)
-  return (hasH?rows.slice(1):rows).map(r=>{const g=k=>String(r[ix[k]]??'').trim(),k0=deck+'/'+g('hanzi'),n=seen[k0]=(seen[k0]||0)+1;
+  return (hasH?rows.slice(1):rows).map(r=>{const g=k=>ix[k]==null?'':String(r[ix[k]]??'').trim(),k0=deck+'/'+g('hanzi'),n=seen[k0]=(seen[k0]||0)+1;
     return {id:n>1?k0+'#'+n:k0,deck,hanzi:g('hanzi'),pinyin:g('pinyin'),zhuyin:g('zhuyin'),meaning:g('meaning'),tags:tv(g('tags')).split(/[;|]/).map(x=>x.trim()).filter(Boolean)}}).filter(c=>c.hanzi);
 }
 
-/* ---------- Chargement des decks (Google Drive via Apps Script ou GitHub decks/) ---------- */
+/* ---------- Génération automatique du Pinyin et du Zhuyin manquants ---------- */
+const PY_CDNS=['https://cdn.jsdelivr.net/npm/pinyin-pro@3/dist/index.js','https://unpkg.com/pinyin-pro@3/dist/index.js'];
+let pyProm=null;
+function loadPinyinLib(){
+  if(window.pinyinPro&&window.pinyinPro.pinyin)return Promise.resolve(window.pinyinPro);
+  if(pyProm)return pyProm;
+  pyProm=(async()=>{
+    for(const src of PY_CDNS){
+      const ok=await new Promise(res=>{
+        const s=document.createElement('script');s.src=src;s.crossOrigin='anonymous';
+        s.onload=()=>res(!!(window.pinyinPro&&window.pinyinPro.pinyin));
+        s.onerror=()=>res(false);
+        document.head.appendChild(s);
+      });
+      if(ok)return window.pinyinPro;
+    }
+    return null;
+  })();
+  return pyProm;
+}
+// Quelques prononciations usuelles de Taïwan (國語) différentes du mandarin continental
+const TW_OV={'垃圾':'lè sè','法國':'fà guó','星期':'xīng qí','星期一':'xīng qí yī','星期二':'xīng qí èr','星期三':'xīng qí sān','星期四':'xīng qí sì','星期五':'xīng qí wǔ','星期六':'xīng qí liù','星期日':'xīng qí rì','星期天':'xīng qí tiān','企業':'qì yè','危險':'wéi xiǎn','品質':'pǐn zhí','高麗菜':'gāo lì cài','俄羅斯':'è luó sī','微風':'wéi fēng','微笑':'wéi xiào','微波爐':'wéi bō lú','綜合':'zòng hé','期盼':'qí pàn','期待':'qí dài','期間':'qí jiān','期末':'qí mò','假期':'jià qí','日期':'rì qí'};
+const Z_TM={'ā':['a',1],'á':['a',2],'ǎ':['a',3],'à':['a',4],'ē':['e',1],'é':['e',2],'ě':['e',3],'è':['e',4],'ī':['i',1],'í':['i',2],'ǐ':['i',3],'ì':['i',4],'ō':['o',1],'ó':['o',2],'ǒ':['o',3],'ò':['o',4],'ū':['u',1],'ú':['u',2],'ǔ':['u',3],'ù':['u',4],'ǖ':['ü',1],'ǘ':['ü',2],'ǚ':['ü',3],'ǜ':['ü',4],'ń':['n',2],'ň':['n',3],'ǹ':['n',4],'ḿ':['m',2],'ê':['ê',0]};
+const Z_IN={zh:'ㄓ',ch:'ㄔ',sh:'ㄕ',b:'ㄅ',p:'ㄆ',m:'ㄇ',f:'ㄈ',d:'ㄉ',t:'ㄊ',n:'ㄋ',l:'ㄌ',g:'ㄍ',k:'ㄎ',h:'ㄏ',j:'ㄐ',q:'ㄑ',x:'ㄒ',r:'ㄖ',z:'ㄗ',c:'ㄘ',s:'ㄙ'};
+const Z_FI={a:'ㄚ',o:'ㄛ',e:'ㄜ',ê:'ㄝ',ai:'ㄞ',ei:'ㄟ',ao:'ㄠ',ou:'ㄡ',an:'ㄢ',en:'ㄣ',ang:'ㄤ',eng:'ㄥ',er:'ㄦ',i:'ㄧ',ia:'ㄧㄚ',io:'ㄧㄛ',ie:'ㄧㄝ',iai:'ㄧㄞ',iao:'ㄧㄠ',iu:'ㄧㄡ',iou:'ㄧㄡ',ian:'ㄧㄢ',in:'ㄧㄣ',iang:'ㄧㄤ',ing:'ㄧㄥ',iong:'ㄩㄥ',u:'ㄨ',ua:'ㄨㄚ',uo:'ㄨㄛ',uai:'ㄨㄞ',ui:'ㄨㄟ',uei:'ㄨㄟ',uan:'ㄨㄢ',un:'ㄨㄣ',uen:'ㄨㄣ',uang:'ㄨㄤ',ueng:'ㄨㄥ',ong:'ㄨㄥ',ü:'ㄩ',üe:'ㄩㄝ',üan:'ㄩㄢ',ün:'ㄩㄣ'};
+const Z_ZR={yi:'ㄧ',ya:'ㄧㄚ',yo:'ㄧㄛ',ye:'ㄧㄝ',yai:'ㄧㄞ',yao:'ㄧㄠ',you:'ㄧㄡ',yan:'ㄧㄢ',yin:'ㄧㄣ',yang:'ㄧㄤ',ying:'ㄧㄥ',yong:'ㄩㄥ',yu:'ㄩ',yue:'ㄩㄝ',yuan:'ㄩㄢ',yun:'ㄩㄣ',wu:'ㄨ',wa:'ㄨㄚ',wo:'ㄨㄛ',wai:'ㄨㄞ',wei:'ㄨㄟ',wan:'ㄨㄢ',wen:'ㄨㄣ',wang:'ㄨㄤ',weng:'ㄨㄥ',zhi:'ㄓ',chi:'ㄔ',shi:'ㄕ',ri:'ㄖ',zi:'ㄗ',ci:'ㄘ',si:'ㄙ',hm:'ㄏㄇ',hng:'ㄏㄥ',m:'ㄇ',n:'ㄣ',ng:'ㄥ'};
+const Z_TN=['','','ˊ','ˇ','ˋ'];
+function stripTone(raw){
+  let s=raw.normalize('NFC').toLowerCase().replace(/u:/g,'ü').replace(/v/g,'ü'),t=0;
+  const m=s.match(/^(.+?)([1-5])$/);if(m){s=m[1];t=m[2]==='5'?0:+m[2]}
+  let b='';for(const ch of s){const x=Z_TM[ch];if(x){b+=x[0];if(x[1])t=x[1]}else b+=ch}
+  return [b,t];
+}
+function baseToZy(b){
+  if(Z_ZR[b])return Z_ZR[b];
+  if(Z_FI[b])return Z_FI[b];
+  for(const ln of [2,1]){
+    if(b.length>ln&&Z_IN[b.slice(0,ln)]){
+      const ini=b.slice(0,ln);let fin=b.slice(ln);
+      if((ini==='j'||ini==='q'||ini==='x')&&fin[0]==='u')fin='ü'+fin.slice(1);
+      if(Z_FI[fin])return Z_IN[ini]+Z_FI[fin];
+    }
+  }
+  return null;
+}
+function sylToZy(raw){
+  const [b,t]=stripTone(raw);if(!b)return '';
+  let er='',zy=baseToZy(b);
+  if(!zy&&b.length>1&&b.endsWith('r')&&b!=='er'){zy=baseToZy(b.slice(0,-1));if(zy)er='ㄦ'}
+  if(!zy)return null;
+  return (t===0?'˙'+zy:zy+Z_TN[t])+er;
+}
+function segPyToZy(tk){
+  if(/^[A-Z]+$/.test(tk))return tk;
+  const w=sylToZy(tk);if(w!=null)return w;
+  const parts=tk.split(/['’]/).filter(Boolean),res=[];
+  for(const p of parts){
+    const n=p.length,dp=Array(n+1).fill(null);dp[0]=[];
+    for(let i=0;i<n;i++){
+      if(!dp[i])continue;
+      for(let j=Math.min(n,i+8);j>i;j--){
+        const z=sylToZy(p.slice(i,j));
+        if(z!=null){const cand=[...dp[i],z];if(!dp[j]||cand.length<dp[j].length)dp[j]=cand}
+      }
+    }
+    if(dp[n])res.push(...dp[n]);else return tk;
+  }
+  return res.join(' ');
+}
+function pyToZy(py){
+  if(!py)return '';
+  return py.normalize('NFC').replace(/[\p{Script=Latin}'’][\p{Script=Latin}'’1-5]*/gu,segPyToZy).trim();
+}
+function markNumPy(py){
+  return py.replace(/\b([a-züv:]+)([1-5])\b/gi,(m,w,d)=>{
+    let s=w.toLowerCase().replace(/u:/g,'ü').replace(/v/g,'ü'),t=+d;
+    if(t===5)return s;
+    const ix=s.includes('a')?s.indexOf('a'):s.includes('e')?s.indexOf('e'):s.includes('ou')?s.indexOf('o'):Math.max(s.lastIndexOf('o'),s.lastIndexOf('i'),s.lastIndexOf('u'),s.lastIndexOf('ü'));
+    return ix<0?m:s.slice(0,ix)+TW[s[ix]][t-1]+s.slice(ix+1);
+  });
+}
+async function enrichReadings(list){
+  const needPy=list.some(c=>!c.pinyin&&han(c.hanzi).length);
+  const lib=needPy?await loadPinyinLib():null;
+  for(const c of list){
+    if(c.pinyin&&/[a-züv][1-5]\b/i.test(c.pinyin)&&!hasT(c))c.pinyin=markNumPy(c.pinyin);
+    if(!c.pinyin&&lib&&han(c.hanzi).length){
+      const k=c.hanzi.trim();
+      if(TW_OV[k])c.pinyin=TW_OV[k];
+      else{
+        const arr=lib.pinyin(k,{type:'array',toneType:'symbol',nonZh:'consecutive'});
+        c.pinyin=arr.map(x=>x.trim()).filter(Boolean).join(' ').replace(/\s+([,.;:!?)\]】）」』])/g,'$1').replace(/([(\[【（「『])\s+/g,'$1');
+      }
+    }
+    if(!c.zhuyin&&c.pinyin)c.zhuyin=pyToZy(c.pinyin);
+  }
+}
+
+/* ---------- Chargement des decks (GitHub decks/ + Google Drive via Apps Script) ---------- */
 const drvUrl=()=>((S.drv??DRV_URL)||'').trim();
 async function loadDrive(u){
   let data=null;
@@ -80,6 +184,7 @@ async function loadDrive(u){
     const r=await fetch(u+sep+'t='+Date.now(),{redirect:'follow'});
     if(!r.ok)throw new Error('HTTP '+r.status);
     data=await r.json();
+    if(data&&data.error)throw new Error(data.error);
     if(!data||!Array.isArray(data.decks))throw new Error('Format JSON invalide');
     try{const c=await caches.open('hanzi-data');await c.put('./_drive_decks.json',new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}}))}catch(e){}
     try{localStorage.setItem('zh.drv_cache',JSON.stringify(data))}catch(e){}
@@ -102,20 +207,21 @@ async function deckList(){
   if(l)localStorage.setItem('zh.decks',JSON.stringify(l));else l=JSON.parse(localStorage.getItem('zh.decks')||'[]');
   return l.filter(n=>/\.csv$/i.test(n));
 }
-async function load(){
-  loadErr='';
-  const u=drvUrl();
-  if(u){
-    cards=await loadDrive(u);
-    cards.forEach((c,i)=>c.i=i);
-    return;
-  }
+async function loadGithub(){
   const names=await deckList();
   const res=await Promise.all(names.map(async n=>{try{
     const r=await fetch('decks/'+encodeURIComponent(n),{cache:'no-cache'});if(!r.ok)return[];
     const rows=parseCSV(await r.text());return rows.length?toCards(rows,n.replace(/\.csv$/i,'')):[];
   }catch(e){return[]}}));
-  cards=res.flat();cards.forEach((c,i)=>c.i=i);
+  return res.flat();
+}
+async function load(){
+  loadErr='';
+  const u=drvUrl();
+  const [gh,dr]=await Promise.all([loadGithub(),u?loadDrive(u):Promise.resolve([])]);
+  cards=[...gh,...dr];
+  await enrichReadings(cards);
+  cards.forEach((c,i)=>c.i=i);
 }
 
 /* ---------- Audio (voix mandarin de l'appareil) ---------- */
@@ -199,7 +305,7 @@ function homeV(){
       +(qz?sgb('qn',[[10,'10'],[20,'20'],[30,'30']],20,'homeV'):sm==='win'?sgb('wz',[[0,'Toutes'],[50,'50'],[80,'80'],[100,'100']],0,'homeV'):sgb('size',[[50,'50'],[80,'80'],[100,'100']],50,'homeV'));
   const goLbl=mm?(mb.length?`${pl(mb.length,'planche')} · ${mt} tuiles`:'0 planche'):pl(cnt,qz?'question':'carte');
   $('#view').innerHTML=`<h1>漢字卡</h1>${rmSeg()}`+(!cards.length
-    ?`<p class=mu>Aucune carte chargée. Configure le lien Google Drive dans Réglages ou ajoute un fichier .csv dans decks/, puis recharge.</p>${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`
+    ?`<p class=mu>Aucune carte chargée. Ajoute un fichier .csv dans decks/ ou configure un lien Google Drive dans Réglages, puis recharge.</p>${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`
     :`${lsel()}
     <p class=mu style="margin:6px 2px 0">${due} à revoir aujourd'hui · ${pl(v.length,'carte')}${qz?' · '+nq+' avec tons':mm?' · '+nm+' avec traduction':''}</p>
     ${fsel()}
@@ -223,8 +329,8 @@ function setV(){
   const u=drvUrl();
   $('#view').innerHTML=`<h1>Réglages</h1>
   <label class=btn style="color:var(--tx);display:flex;justify-content:space-between;align-items:center">Audio au retournement<input type=checkbox ${S.auto?'checked':''} onchange="S.auto=this.checked;save()"></label>
-  <h3>Source des decks · ${u?'Google Drive':'GitHub (decks/)'}</h3>
-  <input type=url id=drvu placeholder="URL Google Apps Script (laisser vide = GitHub)" value="${esc(u)}" autocomplete="off" spellcheck="false">
+  <h3>Source des decks · ${u?'GitHub + Google Drive':'GitHub (decks/)'}</h3>
+  <input type=url id=drvu placeholder="URL Google Apps Script (en plus de GitHub)" value="${esc(u)}" autocomplete="off" spellcheck="false">
   <button class=btn style="margin-top:8px" onclick="saveDrv()">Enregistrer la source et recharger</button>
   ${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}
   <h3>Decks · ${cards.length} cartes</h3>

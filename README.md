@@ -6,8 +6,7 @@ Site web installable (PWA) pour réviser des cartes en chinois traditionnel (car
 - `index.html`, `app.js`, `style.css` : l'application
 - `sw.js`, `manifest.webmanifest`, `icons/` : installation et fonctionnement hors ligne
 - `vendor/` : bibliothèque de tracé Hanzi Writer
-- `decks/` : tes fichiers `.csv` (un fichier = un deck), si tu n'utilises pas Google Drive
-- `google-apps-script.gs` : script prêt à coller sur Google Apps Script pour lire tes decks depuis Google Drive (Google Sheets et `.csv`)
+- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck)
 
 ## Mise en ligne
 1. Crée un dépôt **public** sur GitHub (ex. `Flash-cards`).
@@ -20,33 +19,31 @@ Remplace les fichiers modifiés dans le dépôt (*Add file → Upload files*, le
 Attends environ une minute, puis ferme complètement l'app et rouvre-la **deux fois**. Le numéro de version est affiché tout en bas de Réglages. Le bouton « Forcer la mise à jour de l'application » vide le cache de l'app (pas ta progression) et recharge.
 
 ## Ajouter des mots
+L'application charge automatiquement tous les fichiers `.csv` du dossier `decks/` sur GitHub **et**, si une URL Google Apps Script est renseignée dans Réglages, y **ajoute** les cartes provenant du Google Sheet (les deux sources sont fusionnées).
 
-### Option A : depuis Google Drive (Google Sheets ou CSV)
-L'application peut charger tes decks directement depuis un dossier Google Drive (même privé) grâce au script `google-apps-script.gs` :
-1. Ouvre [script.google.com](https://script.google.com) avec le compte Google propriétaire du dossier Drive, puis clique sur **Nouveau projet**.
-2. Remplace le contenu par celui de `google-apps-script.gs` (vérifie que `FOLDER_ID` correspond bien à ton dossier Drive) et enregistre.
-3. Clique sur **Déployer → Nouveau déploiement** → roue crantée → **Application Web** :
-   - *Exécuter en tant que* : **Moi**
-   - *Qui a accès* : **Tout le monde**
-4. Autorise l'accès à Google Drive et Google Sheets, puis copie l'URL qui se termine par `/exec`.
-5. Dans l'app : **Réglages → Source des decks**, colle l'URL puis touche **Enregistrer la source et recharger** (ou colle l'URL dans `DRV_URL` en haut de `app.js` pour qu'elle soit active automatiquement sur tous tes appareils).
+### Depuis le dépôt GitHub (`decks/`)
+Dépose un fichier `.csv` dans le dossier `decks/` du dépôt (*Add file → Upload files*). Le nom du fichier devient le nom du deck. Dans l'app : Réglages → Recharger les decks (compte environ une minute avant que GitHub publie le fichier).
+
+### En complément : depuis un Google Sheet (Google Apps Script)
+Pour ajouter un Google Sheet en plus des decks GitHub (avec synchronisation en un clic et copie hors ligne) :
+1. Ouvre ton Google Sheet → **Extensions → Apps Script**, puis colle un script `@OnlyCurrentDoc` (protégé par un code secret `?key=...`) qui regroupe tous les onglets visibles dans un seul deck au nom du fichier, utilise chaque nom d'onglet comme **tag** et ignore la première ligne d'en-tête.
+2. Déploie en **Application Web** (*Exécuter en tant que : Moi* · *Qui a accès : Tout le monde*) et copie l'URL `/exec` suivie de `?key=TON_CODE`.
+3. Dans l'app : **Réglages → Source des decks**, colle l'URL puis touche **Enregistrer la source et recharger**. L'URL reste stockée uniquement sur ton appareil (laisse `DRV_URL=''` dans `app.js` sur un dépôt public).
 
 Fonctionnement avec Google Sheets :
-- Si le Google Sheet a **un seul onglet** visible, le nom du fichier devient le nom du deck.
-- Si le Google Sheet a **plusieurs onglets** visibles, chaque onglet non vide devient un deck distinct. Les onglets masqués sont ignorés.
-- Les éventuels fichiers `.csv` dans le même dossier sont aussi chargés.
-- Une copie locale des decks est enregistrée dans le navigateur pour continuer à fonctionner hors ligne. Après modification du Google Sheet, touche **Réglages → ↻ Recharger les decks**.
+- Le fichier Google Sheet entier forme **un seul deck** (portant le nom du fichier) et chaque onglet visible non vide devient un **tag** appliqué aux cartes de cet onglet. Les onglets masqués et la première ligne d'en-tête sont ignorés.
+- Une copie locale est gardée dans le navigateur pour continuer à fonctionner hors ligne. Après modification du Google Sheet, touche **Réglages → ↻ Recharger les decks**.
+- Si l'URL Google Drive est vidée dans Réglages, seuls les decks GitHub sont chargés.
 
-### Option B : depuis le dépôt GitHub (`decks/`)
-Si aucune URL Google Drive n'est configurée, dépose un fichier `.csv` dans le dossier `decks/` du dépôt (*Add file → Upload files*). Le nom du fichier devient le nom du deck. Dans l'app : Réglages → Recharger les decks (compte environ une minute avant que GitHub publie le fichier).
-
-### Format des colonnes (Google Sheets ou CSV UTF-8, première ligne = en-têtes)
+### Format des colonnes et génération automatique Pinyin / Zhuyin
+Première ligne = en-têtes (UTF-8) :
 
     hanzi,pinyin,zhuyin,tags,meaning
     貓,māo,ㄇㄠ,animals;lesson 2,chat
 
 - `tags` : plusieurs tags séparés par `;`. `meaning` est optionnel.
-- En-têtes reconnus : caractère = `hanzi`, `chinese`, `chinois`, `漢字` ; pinyin = `pinyin` ; zhuyin = `zhuyin`, `bopomofo`, `注音` ; tags = `tags`, `lesson`, `leçon`, `unit`, `category` ; traduction = `meaning`, `english`, `anglais`, `definition`, `traduction`. Les colonnes non reconnues sont ignorées.
+- En-têtes reconnus : caractère = `hanzi`, `chinese`, `chinois`, `漢字`, `正體中文(zh-tw)` ; pinyin = `pinyin`, `拼音`, `拼音(pinyin)` ; zhuyin = `zhuyin`, `bopomofo`, `注音` ; tags = `tags`, `lesson`, `leçon`, `unit`, `category` ; traduction = `meaning`, `english`, `anglais`, `英文(En)`, `definition`, `traduction`. Les colonnes non reconnues sont ignorées.
+- **Pinyin et Zhuyin automatiques** : si une carte n'a pas de pinyin, l'application le génère automatiquement à partir du chinois traditionnel (via `pinyin-pro`, mis en cache hors ligne après le premier chargement, avec ajustements pour les prononciations usuelles de Taïwan). Si le zhuyin manque, il est généré automatiquement hors ligne à partir du pinyin (tonal ou numéroté). Les pinyin et zhuyin déjà présents dans tes fichiers ne sont jamais écrasés.
 - Une colonne `Lesson` contenant un nombre (`9`) donne le tag « lesson 9 » ; sinon la valeur est gardée telle quelle (`B3_L9`).
 - En CSV : séparateur `,` ou `;` accepté. Depuis Excel : « CSV UTF-8 ».
 - Un mot présent deux fois dans le même deck (sens différents) donne deux cartes distinctes, chacune avec sa propre progression.
@@ -89,13 +86,13 @@ Deux sous-onglets, **Flashcards** et **Écriture**, chacun avec ses statistiques
 - Écriture : chaque tracé terminé compte (un « Recommencer » après un résultat compte comme un nouvel essai) ; le taux de réussite = tracés Bien ou Parfait.
 
 ## Réglages
-Audio automatique, source des decks (URL Google Apps Script ou GitHub), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée, réinitialisation (progression, historique et tags ajoutés).
+Audio automatique, source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée, réinitialisation (progression, historique et tags ajoutés).
 
 ## Notes
 - La progression est stockée dans le navigateur de l'appareil : fais un export JSON de temps en temps. L'icône de l'écran d'accueil et Safari ont chacun leurs propres données, et chaque appareil (iPhone, iPad) aussi.
-- La progression d'une carte est liée au nom du deck : renommer un deck, un onglet Google Sheets ou déplacer des cartes vers un autre fichier les remet en « Nouveau ».
+- La progression d'une carte est liée au nom du deck : renommer un deck ou déplacer des cartes vers un autre fichier les remet en « Nouveau ».
 - L'audio utilise la voix mandarin de l'appareil (zh-TW). Si elle manque : Réglages iOS → Accessibilité → Contenu énoncé → Voix → Chinois → Taïwan. Vérifie aussi l'interrupteur silencieux.
-- En mode GitHub, la liste des decks est lue via l'API publique de GitHub. Si elle ne se charge pas (domaine personnalisé, limite de requêtes), ajoute le nom du fichier dans `decks/index.json`.
+- La liste des decks GitHub est lue via l'API publique de GitHub. Si elle ne se charge pas (domaine personnalisé, limite de requêtes), ajoute le nom du fichier dans `decks/index.json`.
 
 ## Crédits
-Tracés : [Hanzi Writer](https://hanziwriter.org) (licence MIT, fichier dans `vendor/`) et données Make Me a Hanzi (Arphic Public License).
+Tracés : [Hanzi Writer](https://hanziwriter.org) (licence MIT, fichier dans `vendor/`) et données Make Me a Hanzi (Arphic Public License). Pinyin automatique : [pinyin-pro](https://github.com/zh-lx/pinyin-pro) (licence MIT).
