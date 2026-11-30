@@ -1,9 +1,10 @@
 'use strict';
-const VER='v12 · 18 nov. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
+const VER='v16 · 30 nov. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
+const DRV_URL=''; // Optionnel : colle ici l'URL de ton Google Apps Script (sinon renseigne-la dans Réglages)
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S=JSON.parse(localStorage.getItem(KEY)||'null')||{c:{},size:50,auto:true};
-let cards=[],tab='home',dd='',ddq='',tq='',sess=null,qs='',calM=null,chartN=7;
+let cards=[],tab='home',dd='',ddq='',tq='',sess=null,qs='',calM=null,chartN=7,loadErr='';
 const dk=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
 const save=()=>localStorage.setItem(KEY,JSON.stringify(S));
@@ -17,7 +18,8 @@ const decksL=()=>[...new Set(cards.map(c=>c.deck))].sort(collate);
 const act=()=>{const d=decksL();return (S.fd||[]).filter(x=>d.includes(x))};
 const tagsAll=()=>{const a=act();return [...new Set(cards.filter(c=>!a.length||a.includes(c.deck)).flatMap(tg))].sort(collate)};
 const actT=()=>{const t=tagsAll();return (S.ft||[]).filter(x=>t.includes(x))};
-const vis=()=>{const a=act(),t=actT();return cards.filter(c=>(!a.length||a.includes(c.deck))&&(!t.length||tg(c).some(x=>t.includes(x))))};
+const visBase=()=>{const a=act(),t=actT();return cards.filter(c=>(!a.length||a.includes(c.deck))&&(!t.length||tg(c).some(x=>t.includes(x))))};
+const vis=()=>{const l=S.fl||[],b=visBase();return l.length?b.filter(c=>l.includes(gl(c))):b};
 /* menus déroulants à cases à cocher (decks / tags) : plusieurs choix = « ou » */
 function rr(){const l=$('#ddl'),s=l?l.scrollTop:0,v=$('#view').scrollTop;render();const n=$('#ddl');if(n)n.scrollTop=s;$('#view').scrollTop=v}
 function ddSet(k){dd=dd===k?'':k;ddq='';render()}
@@ -59,17 +61,39 @@ function parseCSV(t){
 }
 const H={hanzi:['hanzi','chinese','chinois','caractere','caractère','character','characters','word','mot','漢字','汉字','中文','字'],pinyin:['pinyin','拼音'],zhuyin:['zhuyin','bopomofo','注音'],tags:['tags','tag','lesson','leçon','lecon','unit','category','catégorie','categorie','etiquettes','étiquettes'],meaning:['meaning','english','anglais','definition','définition','translation','traduction','sens','français','francais','french','gloss']};
 function toCards(rows,deck){
-  const h=rows[0].map(x=>x.trim().toLowerCase()),ix={};let hasH=false;
+  const h=rows[0].map(x=>String(x??'').trim().toLowerCase()),ix={};let hasH=false;
   for(const k in H){const i=h.findIndex(x=>H[k].includes(x));if(i>=0){ix[k]=i;hasH=true}}
   if(!hasH)Object.assign(ix,{hanzi:0,pinyin:1,zhuyin:2,tags:3,meaning:4});
   if(ix.hanzi==null)ix.hanzi=0;
   const les=/^(lesson|leçon|lecon|unit)$/.test(h[ix.tags]??''),tv=v=>les&&/^\d+$/.test(v)?h[ix.tags]+' '+v:v; // colonne « Lesson » = 9 → tag « lesson 9 »
   const seen={}; // un même mot présent deux fois dans le deck garde une progression séparée (id « …#2 »)
-  return (hasH?rows.slice(1):rows).map(r=>{const g=k=>(r[ix[k]]??'').trim(),k0=deck+'/'+g('hanzi'),n=seen[k0]=(seen[k0]||0)+1;
+  return (hasH?rows.slice(1):rows).map(r=>{const g=k=>String(r[ix[k]]??'').trim(),k0=deck+'/'+g('hanzi'),n=seen[k0]=(seen[k0]||0)+1;
     return {id:n>1?k0+'#'+n:k0,deck,hanzi:g('hanzi'),pinyin:g('pinyin'),zhuyin:g('zhuyin'),meaning:g('meaning'),tags:tv(g('tags')).split(/[;|]/).map(x=>x.trim()).filter(Boolean)}}).filter(c=>c.hanzi);
 }
 
-/* ---------- Chargement des decks ---------- */
+/* ---------- Chargement des decks (Google Drive via Apps Script ou GitHub decks/) ---------- */
+const drvUrl=()=>((S.drv??DRV_URL)||'').trim();
+async function loadDrive(u){
+  let data=null;
+  const sep=u.includes('?')?'&':'?';
+  try{
+    const r=await fetch(u+sep+'t='+Date.now(),{redirect:'follow'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    data=await r.json();
+    if(!data||!Array.isArray(data.decks))throw new Error('Format JSON invalide');
+    try{const c=await caches.open('hanzi-data');await c.put('./_drive_decks.json',new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}}))}catch(e){}
+    try{localStorage.setItem('zh.drv_cache',JSON.stringify(data))}catch(e){}
+  }catch(e){
+    loadErr='Google Drive inaccessible ('+(e.message||'hors ligne')+') — copie hors ligne utilisée si disponible.';
+    try{const c=await caches.open('hanzi-data'),m=await c.match('./_drive_decks.json');if(m)data=await m.json()}catch(e2){}
+    if(!data)try{data=JSON.parse(localStorage.getItem('zh.drv_cache')||'null')}catch(e2){}
+  }
+  if(!data||!Array.isArray(data.decks))return[];
+  return data.decks.flatMap(d=>{
+    const rows=Array.isArray(d.rows)?d.rows:(d.csv?parseCSV(d.csv):[]);
+    return rows.length?toCards(rows,d.name||'Google Sheet'):[];
+  });
+}
 async function deckList(){
   let l=null;
   const m=location.hostname.match(/^(.+)\.github\.io$/),p=location.pathname.split('/')[1],repo=p&&!p.includes('.')?p:location.hostname;
@@ -79,6 +103,13 @@ async function deckList(){
   return l.filter(n=>/\.csv$/i.test(n));
 }
 async function load(){
+  loadErr='';
+  const u=drvUrl();
+  if(u){
+    cards=await loadDrive(u);
+    cards.forEach((c,i)=>c.i=i);
+    return;
+  }
   const names=await deckList();
   const res=await Promise.all(names.map(async n=>{try{
     const r=await fetch('decks/'+encodeURIComponent(n),{cache:'no-cache'});if(!r.ok)return[];
@@ -103,14 +134,17 @@ function tagIdx(i){
 }
 
 /* ---------- Session ---------- */
-function pick(){
+function pick(n){
   const v=vis(),now=Date.now();
   const due=v.filter(c=>{const s=stt(c);return s.l!=null&&s.due<=now}).sort((a,b)=>stt(a).l-stt(b).l||stt(a).due-stt(b).due);
   const nw=shuf(v.filter(c=>stt(c).l==null));
   const rest=v.filter(c=>{const s=stt(c);return s.l!=null&&s.due>now}).sort((a,b)=>stt(a).due-stt(b).due);
-  return shuf([...due,...nw,...rest].slice(0,S.size));
+  const all=[...due,...nw,...rest];return shuf(n?all.slice(0,n):all);
 }
-function start(){const q=pick();if(!q.length)return;dd='';sess={q,total:q.length,done:0,flip:false,rq:new Set(),t0:Date.now()};render()}
+function start(){
+  const m=S.sm||'std',q=pick(m==='win'?(S.wz||0):S.size);if(!q.length)return;dd='';
+  sess={q,total:q.length,done:0,fail:0,flip:false,rq:new Set(),t0:Date.now(),mode:m};render();
+}
 function quit(){sess=null;render()}
 function flip(){sess.flip=true;if(S.auto)speak(cards.indexOf(sess.q[0]));review(1)}
 function rate(r){
@@ -118,56 +152,81 @@ function rate(r){
   s.l=nl(s.l,r);s.due=Date.now()+IV[s.l]*DAY;s.n++;
   const now=Date.now(),h=S.h||(S.h={}),e=h[dk(now)]||(h[dk(now)]={n:0,a:[0,0,0,0],ms:0});
   e.n++;e.a[r]++;e.ms+=Math.min(now-sess.t0,6e4);sess.t0=now;save();
-  if(r===0&&!sess.rq.has(c.id)){sess.rq.add(c.id);sess.q.push(c)}else sess.done++;
+  if(sess.mode==='win'){ // jusqu'à réussite : une carte ratée revient (4 à 6 cartes plus loin) et ne fait pas avancer le compteur
+    if(r===0){sess.fail++;sess.q.splice(Math.min(sess.q.length,4+(Math.random()*3|0)),0,c)}else sess.done++;
+  }else{ // standard : chaque réponse fait avancer le compteur ; une carte « Oublié » revient une fois et s'ajoute au total
+    sess.done++;if(r===0&&!sess.rq.has(c.id)){sess.rq.add(c.id);sess.q.push(c);sess.total++}
+  }
   sess.flip=false;render();
 }
 
 /* ---------- Vues ---------- */
 function render(){
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
-  $('nav').style.display=sess||W?'none':'';
-  sess?review():W?writeS():({home:homeV,cards:listV,write:writeV,stats:statsV,settings:setV})[tab]();
+  $('nav').style.display=sess||W||Q||M?'none':'';
+  sess?review():W?writeS():Q?quizV():M?memoV():({home:homeV,cards:listV,write:writeV,stats:statsV,settings:setV})[tab]();
 }
 const fz=(c,base)=>{const n=[...c.hanzi].length,per=n>6?Math.ceil(n/2):n;return `font-size:min(${base},calc((100vw - 84px)/${per}))`};
 function review(anim){
   if(!sess.q.length)return endV();
   const c=sess.q[0],i=cards.indexOf(c),g=gl(c),p=sess.done/sess.total*100;
-  const top=`<div class=top><button class=x onclick="quit()">✕</button><div class=bar><i style="width:${p}%"></i></div><span>${sess.done}/${sess.total}</span></div>`;
+  const top=`<div class=top><button class=x onclick="quit()">✕</button><div class=bar><i style="width:${p}%"></i></div><span>${sess.done}/${sess.total}${sess.mode==='win'&&sess.fail?' · '+sess.fail+' ✗':''}</span></div>`;
   const back=`<div class="card bk ${anim?'in':''}"><div class=big style="${fz(c,'22vw,96px')}">${esc(c.hanzi)}</div><div class=py>${esc(c.pinyin)}</div><div class=zy>${esc(c.zhuyin)}</div>${c.meaning?`<div class=mn>${esc(c.meaning)}</div>`:''}<button class=spk onclick="speak(${i})">🔊</button><div class=chips><span class="badge g${g}">${g==='N'?'Nouveau':g}</span>${tg(c).map(t=>`<span class=chip>${esc(t)}</span>`).join('')}<span class=chip onclick="tagIdx(${i})">🏷 tag</span></div></div>
   <div class=rate>${['Oublié','Difficile','Bien','Facile'].map((t,r)=>`<button style="background:var(--g${'FDBA'[r]})" onclick="rate(${r})">${t}<small>→ ${GR[nl(stt(c).l,r)]}</small></button>`).join('')}</div>`;
   const front=`<div class=card onclick="flip()"><div class=big style="${fz(c,'32vw,140px')}">${esc(c.hanzi)}</div><p class=mu>Touche pour retourner</p></div><div class=rate style="visibility:hidden"><button>x<small>x</small></button></div>`;
   $('#view').innerHTML=`<div class=rv>${top}${sess.flip?back:front}</div>`;
 }
 function endV(){
-  $('#view').innerHTML=`<div class=rv style="justify-content:center;text-align:center"><h1>完成</h1><p class=mu>${sess.total} cartes révisées</p><button class=go onclick="quit()">Retour</button></div>`;
+  $('#view').innerHTML=`<div class=rv style="justify-content:center;text-align:center"><h1>完成</h1><p class=mu>${sess.mode==='win'?pl(sess.total,'carte')+' réussie'+(sess.total>1?'s':'')+(sess.fail?' · '+pl(sess.fail,'échec')+' en chemin':' du premier coup'):pl(sess.done,'réponse')}</p><button class=go onclick="quit()">Retour</button></div>`;
 }
+const MD=[['std','Standard'],['win','Réussite'],['quiz','Quiz tons'],['aud','Audio tons'],['memo','Mémo']];
+const MDT={std:"Un nombre fixe de cartes. Chaque réponse fait avancer le compteur ; une carte « Oublié » revient une fois et s'ajoute au total.",win:"Toutes les cartes du filtre. Une carte « Oublié » revient jusqu'à ce que tu la réussisses : le compteur n'avance que sur les réussites.",quiz:"Le caractère s'affiche : choisis le pinyin avec les bons tons parmi 4.",aud:"Écoute le mot (le caractère est caché), puis choisis le pinyin avec les bons tons parmi 4.",memo:"16 tuiles par planche : associe les 8 mots en chinois à leur traduction anglaise."};
+const sgb=(k,o,d,fn)=>`<div class=seg>${o.map(([v,t])=>`<button class="${(S[k]??d)===v?'on':''}" onclick="S.${k}=${v};save();${fn}()">${t}</button>`).join('')}</div>`;
+function lsel(){
+  const n={N:0,A:0,B:0,C:0,D:0,E:0,F:0},sel=S.fl||[];visBase().forEach(c=>n[gl(c)]++);
+  return `<div class=tiles>${['N','A','B','C','D','E','F'].map(k=>`<div class="tile g${k}${sel.includes(k)?' sel':''}" onclick="tlv('${k}')"><b>${n[k]}</b><span>${k==='N'?'Nouveau':k}</span></div>`).join('')}</div><p class=mu style="margin:8px 2px 0">${sel.length?'Niveaux choisis : '+sel.map(k=>k==='N'?'Nouveau':k).join(', ')+' · touche un niveau pour le retirer':'Touche un ou plusieurs niveaux pour filtrer (rien = tous)'}</p>`;
+}
+function tlv(k){const a=S.fl||[],i=a.indexOf(k);i<0?a.push(k):a.splice(i,1);S.fl=a;save();render()}
 function homeV(){
   if(S.rm==='t')return tableV();
-  const v=vis(),now=Date.now(),n={N:0,A:0,B:0,C:0,D:0,E:0,F:0};let due=0;
-  v.forEach(c=>{n[gl(c)]++;const s=stt(c);if(s.l!=null&&s.due<=now)due++});
+  const v=vis(),now=Date.now(),sm=S.sm||'std',due=v.filter(c=>{const s=stt(c);return s.l!=null&&s.due<=now}).length;
+  const qz=sm==='quiz'||sm==='aud',mm=sm==='memo',nq=qz?v.filter(hasT).length:0;
+  const nm=mm?v.filter(hasM).length:0,mb=mm?memoBoards(v,S.mb??1):[],mt=mb.reduce((s,b)=>s+b.length*2,0);
+  const cnt=mm?mb.length:qz?Math.min(S.qn||20,nq):sm==='win'?(S.wz?Math.min(S.wz,v.length):v.length):Math.min(S.size,v.length);
+  const sz=mm
+    ?`<h3>Nombre de planches</h3>${sgb('mb',[[1,'1'],[2,'2'],[3,'3'],[0,'Toutes']],1,'homeV')}`
+    :`<h3>${qz?'Nombre de questions':sm==='win'?'Nombre de cartes':'Cartes par session'}</h3>`
+      +(qz?sgb('qn',[[10,'10'],[20,'20'],[30,'30']],20,'homeV'):sm==='win'?sgb('wz',[[0,'Toutes'],[50,'50'],[80,'80'],[100,'100']],0,'homeV'):sgb('size',[[50,'50'],[80,'80'],[100,'100']],50,'homeV'));
+  const goLbl=mm?(mb.length?`${pl(mb.length,'planche')} · ${mt} tuiles`:'0 planche'):pl(cnt,qz?'question':'carte');
   $('#view').innerHTML=`<h1>漢字卡</h1>${rmSeg()}`+(!cards.length
-    ?`<p class=mu>Aucune carte chargée. Ajoute un fichier .csv dans le dossier decks/ du dépôt GitHub, puis va dans Réglages → Recharger.</p>`
-    :`<div class=tiles>${['N','A','B','C','D','E','F'].map(k=>`<div class="tile g${k}"><b>${n[k]}</b><span>${k==='N'?'Nouveau':k}</span></div>`).join('')}</div>
-    <p class=mu style="margin:10px 2px 0">${due} à revoir aujourd'hui · ${v.length} cartes</p>
+    ?`<p class=mu>Aucune carte chargée. Configure le lien Google Drive dans Réglages ou ajoute un fichier .csv dans decks/, puis recharge.</p>${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`
+    :`${lsel()}
+    <p class=mu style="margin:6px 2px 0">${due} à revoir aujourd'hui · ${pl(v.length,'carte')}${qz?' · '+nq+' avec tons':mm?' · '+nm+' avec traduction':''}</p>
     ${fsel()}
-    <h3>Cartes par session</h3>
-    <div class=seg>${[50,80,100].map(x=>`<button class="${S.size===x?'on':''}" onclick="S.size=${x};save();homeV()">${x}</button>`).join('')}</div>
-    <button class=go onclick="start()">Commencer (${pl(Math.min(S.size,v.length),'carte')})</button>`);
+    <h3>Mode</h3><div class="seg s5">${MD.map(([k,t])=>`<button class="${sm===k?'on':''}" onclick="S.sm='${k}';save();homeV()">${t}</button>`).join('')}</div>
+    <p class=mu style="margin:8px 2px 0">${MDT[sm]}</p>
+    ${sz}
+    <button class=go onclick="go()">Commencer (${goLbl})</button>`);
 }
 function listV(){
-  $('#view').innerHTML=`<h1>Cartes</h1><input type=search id=qs placeholder="Rechercher un mot, pinyin ou tag" value="${esc(qs)}" oninput="qs=this.value;fillList()"><div id=ls style="margin-top:12px"></div>`;
+  $('#view').innerHTML=`<h1>Cartes</h1><input type=search id=qs placeholder="Rechercher un mot, pinyin, traduction ou tag" value="${esc(qs)}" oninput="qs=this.value;fillList()"><div id=ls style="margin-top:12px"></div>`;
   fillList();
 }
 function fillList(){
   const t=qs.trim().toLowerCase(),v=cards.filter(c=>!t||[c.hanzi,c.pinyin,c.zhuyin,c.meaning,c.deck,...tg(c)].join(' ').toLowerCase().includes(t));
   $('#ls').innerHTML=v.slice(0,300).map(c=>{const i=cards.indexOf(c),g=gl(c),t=tg(c);
-    return `<div class=it onclick="tagIdx(${i})"><span class=h>${esc(c.hanzi)}</span><div class=m>${esc(c.pinyin)} ${esc(c.zhuyin)}<small>${esc(c.deck)}${t.length?' · '+t.map(esc).join(', '):''}</small></div><span class="badge g${g}">${g}</span></div>`}).join('')
+    return `<div class=it onclick="tagIdx(${i})"><span class=h>${esc(c.hanzi)}</span><div class=m><div>${esc(c.pinyin)} ${esc(c.zhuyin)}</div>${c.meaning?`<div class=em>${esc(c.meaning)}</div>`:''}<small>${esc(c.deck)}${t.length?' · '+t.map(esc).join(', '):''}</small></div><span class="badge g${g}">${g}</span></div>`}).join('')
     +(v.length>300?`<p class=mu>${v.length-300} cartes de plus : affine la recherche.</p>`:'')||'<p class=mu>Aucun résultat</p>';
 }
 function setV(){
   const d={};cards.forEach(c=>d[c.deck]=(d[c.deck]||0)+1);
+  const u=drvUrl();
   $('#view').innerHTML=`<h1>Réglages</h1>
   <label class=btn style="color:var(--tx);display:flex;justify-content:space-between;align-items:center">Audio au retournement<input type=checkbox ${S.auto?'checked':''} onchange="S.auto=this.checked;save()"></label>
+  <h3>Source des decks · ${u?'Google Drive':'GitHub (decks/)'}</h3>
+  <input type=url id=drvu placeholder="URL Google Apps Script (laisser vide = GitHub)" value="${esc(u)}" autocomplete="off" spellcheck="false">
+  <button class=btn style="margin-top:8px" onclick="saveDrv()">Enregistrer la source et recharger</button>
+  ${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}
   <h3>Decks · ${cards.length} cartes</h3>
   ${Object.entries(d).map(([k,n])=>`<div class=it><div class=m>${esc(k)}</div><span class=mu>${n}</span></div>`).join('')||'<p class=mu>Aucun deck</p>'}
   <button class=btn onclick="reload()">↻ Recharger les decks</button>
@@ -179,6 +238,7 @@ function setV(){
   <p class=mu style="text-align:center">Version ${VER}</p>
   <button class=btn style="color:var(--gF)" onclick="rst()">Tout réinitialiser (progression, historique, tags)</button>`;
 }
+async function saveDrv(){S.drv=($('#drvu').value||'').trim();save();await reload()}
 async function upd(){try{const r=await navigator.serviceWorker.getRegistrations();await Promise.all(r.map(x=>x.unregister()));const k=await caches.keys();await Promise.all(k.filter(x=>x!=='hanzi-data').map(x=>caches.delete(x)))}catch(e){}location.reload()}
 async function reload(){$('#view').innerHTML='<p class=mu>Chargement…</p>';await load();render()}
 function exp(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.download='hanzi-progress-'+new Date().toISOString().slice(0,10)+'.json';a.click()}
@@ -207,8 +267,8 @@ function statsV(){
   const off=(new Date(calM.y,calM.m,1).getDay()+6)%7,nd=new Date(calM.y,calM.m+1,0).getDate(),hm=Math.max(1,...keys.map(k=>h[k].n));
   const atNow=calM.y===now.getFullYear()&&calM.m===now.getMonth();
   let cells='';for(let i=0;i<off;i++)cells+='<div></div>';
-  for(let i=1;i<=nd;i++){const k=dk(new Date(calM.y,calM.m,i)),n=(h[k]||{}).n||0,lv=n?Math.ceil(n/hm*4):0;
-    cells+=`<div class="d l${lv}${k===dk(now)?' td':''}"${lv?` style="background:color-mix(in srgb,var(--ac) ${lv*25}%,var(--cd))"`:''}>${i}${n?`<small>${n}</small>`:''}</div>`}
+  for(let i=1;i<=nd;i++){const k=dk(new Date(calM.y,calM.m,i)),n=(h[k]||{}).n||0,goal=!w&&n>=100,lv=!n?0:w?Math.ceil(n/hm*4):goal?4:Math.max(1,Math.ceil(n/25));
+    cells+=`<div class="d l${lv}${k===dk(now)?' td':''}"${lv?` style="background:color-mix(in srgb,${w?'var(--ac)':goal?'var(--gA)':'var(--gF)'} ${goal?90:lv*25}%,var(--cd))"`:''}>${i}${n?`<small>${n}</small>`:''}</div>`}
   const qc=['--gF','--gD','--gB','--gA'],ql=w?LV.map(x=>x[0]):['Oublié','Difficile','Bien','Facile'];
   const ok=w?q[2]+q[3]:tot-q[0],fm=m=>m<1?Math.round(m*60)+' s':Math.round(m)+' min';
   const wk=Object.values(S.w||{}),extra=w?`<div class="st w"><span>Caractères différents travaillés</span><b>${wk.length}</b><small>dont ${wk.filter(l=>l===3).length} notés Parfait au dernier essai · ${keys.reduce((s,k)=>s+(h[k].st||0),0)} traits tracés</small></div>`:'';
@@ -225,7 +285,7 @@ function statsV(){
     <div class=chart>${bars.map(([dt,n],i)=>`<div class=col><i${i===bars.length-1?' class=t':''} style="height:${n/mx*100}%"></i></div>`).join('')}</div>
     <div class=ax><span>${fd(bars[0][0])}</span><span>max ${mx}</span><span>aujourd'hui</span></div></div>
   <div class=pn><div class=hd><button class=nav2 onclick="calGo(-1)">‹</button><span style="text-transform:capitalize">${new Date(calM.y,calM.m,1).toLocaleDateString('fr-FR',{month:'long',year:'numeric'})}</span><button class=nav2 style="${atNow?'visibility:hidden':''}" onclick="calGo(1)">›</button></div>
-    <div class=cal>${['L','M','M','J','V','S','D'].map(x=>`<div class=wd>${x}</div>`).join('')}${cells}</div></div>
+    <div class=cal>${['L','M','M','J','V','S','D'].map(x=>`<div class=wd>${x}</div>`).join('')}${cells}</div>${w?'':'<p class=mu style="margin:10px 0 0">🔴 de 1 à 99 cartes · 🟢 100 cartes ou plus (objectif du jour)</p>'}</div>
   <div class=grid2>
     <div class=st><span>Temps moyen par jour</span><b>${keys.length?fm(avg):'–'}</b><small>${keys.length} jour${keys.length>1?'s':''} ${w?'pratiqué':'révisé'}${keys.length>1?'s':''}</small></div>
     <div class=st><span>Taux de réussite</span><b>${tot?Math.round(ok/tot*100)+' %':'–'}</b><small>${w?'tracés Bien ou Parfait':'réponses hors « Oublié »'}</small></div>
@@ -250,7 +310,7 @@ function writeV(){
   $('#view').innerHTML=`<h1>Écriture</h1><p class=mu>Trace chaque caractère trait par trait, au doigt ou à l'Apple Pencil.</p>`+(!cards.length?'':
   `<h3>Mode</h3>${sg('wm',[[1,'Apprentissage'],[2,'Sans modèle']],1)}
   <p class=mu style="margin:8px 2px 0">${m===1?'Le caractère est en filigrane et l\'ordre des traits est animé avant que tu traces.':'Aucun modèle : tu écris de mémoire. L\'ordre des traits est quand même vérifié.'}</p>
-  ${fsel()}
+  ${fsel()}${lsel()}
   <h3>Caractères par session</h3>${sg('wn',[[10,'10'],[20,'20'],[30,'30']],10)}
   <h3>Tolérance du tracé</h3>${sg('tol',[[.8,'Stricte'],[1,'Normale'],[1.3,'Souple']],1)}
   <button class=go onclick="wStart()">Commencer (${pl(Math.min(S.wn||10,cnt),'caractère')})</button>`);
@@ -323,7 +383,7 @@ function wEnd(){
 /* ---------- Mode tableau : toutes les infos de chaque carte sur une ligne ---------- */
 function rmSeg(){return `<div class=seg style="margin-bottom:14px">${[['f','Flashcards'],['t','Tableau']].map(([k,t])=>`<button class="${(S.rm||'f')===k?'on':''}" onclick="S.rm='${k}';save();dd='';render()">${t}</button>`).join('')}</div>`}
 function tableV(){
-  $('#view').innerHTML=`<h1>漢字卡</h1>${rmSeg()}${cards.length?fsel():''}`+(!cards.length?'<p class=mu>Aucune carte chargée.</p>':
+  $('#view').innerHTML=`<h1>漢字卡</h1>${rmSeg()}${cards.length?fsel()+lsel():''}`+(!cards.length?'<p class=mu>Aucune carte chargée.</p>':
   `<input type=search placeholder="Rechercher dans le tableau" value="${esc(tq)}" oninput="tq=this.value;tFill()" style="margin-top:12px"><p class=mu id=tn style="margin:10px 2px"></p>
   <div class=tw><div class="tr th"><span>Chinese</span><span>Pinyin</span><span>Zhuyin</span><span>English</span></div><div id=tbd></div></div>`);
   if(cards.length)tFill();
@@ -334,8 +394,151 @@ function tFill(){
   $('#tbd').innerHTML=r.map(c=>`<div class=tr><b class=h onclick="speak(${c.i})">${esc(c.hanzi)}</b><span class=p>${esc(c.pinyin)}</span><span class=z>${esc(c.zhuyin)}</span><span class=e>${esc(c.meaning)}</span></div>`).join('');
 }
 
+/* ---------- Quiz des tons & mode audio ---------- */
+const TM={'ā':['a',1],'á':['a',2],'ǎ':['a',3],'à':['a',4],'ē':['e',1],'é':['e',2],'ě':['e',3],'è':['e',4],'ī':['i',1],'í':['i',2],'ǐ':['i',3],'ì':['i',4],'ō':['o',1],'ó':['o',2],'ǒ':['o',3],'ò':['o',4],'ū':['u',1],'ú':['u',2],'ǔ':['u',3],'ù':['u',4],'ǖ':['ü',1],'ǘ':['ü',2],'ǚ':['ü',3],'ǜ':['ü',4]};
+const TW={a:'āáǎà',e:'ēéěè',i:'īíǐì',o:'ōóǒò',u:'ūúǔù',ü:'ǖǘǚǜ'};
+const toneMarks=p=>[...p].map((ch,i)=>TM[ch]?[i,TM[ch][0],TM[ch][1]]:null).filter(Boolean);
+const hasT=c=>toneMarks(c.pinyin.normalize('NFC')).length>0;
+function toneVariants(p){ // 3 pinyin « pièges » : mêmes syllabes, tons modifiés
+  const ch=[...p],mk=toneMarks(p),out=new Set();
+  for(let k=0;k<150&&out.size<3;k++){
+    const a=[...ch],m=shuf(mk.slice()).slice(0,mk.length>1&&Math.random()<.4?2:1);
+    m.forEach(([i,b,t])=>{const o=[1,2,3,4].filter(x=>x!==t);a[i]=TW[b][o[Math.random()*3|0]-1]});
+    const v=a.join('');if(v!==p)out.add(v);
+  }
+  return [...out];
+}
+let Q=null;
+const go=()=>{const m=S.sm||'std';m==='memo'?startM():m==='quiz'||m==='aud'?startQ(m==='aud'):start()};
+function startQ(aud){
+  const it=shuf(vis().filter(hasT)).slice(0,S.qn||20).map(c=>{const p=c.pinyin.normalize('NFC');return {c,p,opts:shuf([p,...toneVariants(p)])}});
+  if(!it.length)return;dd='';
+  Q={it,i:0,ok:0,res:[],aud,sel:null};render();if(aud)speak(it[0].c.i);
+}
+function quizV(){
+  if(Q.i>=Q.it.length)return qEnd();
+  const x=Q.it[Q.i],a=Q.sel!=null,n=Q.it.length;
+  const head=Q.aud&&!a
+    ?`<button class=spk style="width:96px;height:96px;font-size:42px" onclick="speak(${x.c.i})">🔊</button><p class=mu style="margin-top:12px">Écoute, puis choisis le pinyin avec les bons tons</p>`
+    :`<div class=big style="${fz(x.c,'28vw,110px')}">${esc(x.c.hanzi)}</div>`+(a?`<div class=zy>${esc(x.c.zhuyin)}</div>${x.c.meaning?`<div class=mn>${esc(x.c.meaning)}</div>`:''}`:'<p class=mu style="margin-top:8px">Choisis le pinyin avec les bons tons</p>');
+  $('#view').innerHTML=`<div class=rv><div class=top><button class=x onclick="qQuit()">✕</button><div class=bar><i style="width:${(Q.i+(a?1:0))/n*100}%"></i></div><span>${Q.i+(a?1:0)}/${n} · ${Q.ok} ✓</span></div>
+  <div class=qa>${head}</div>
+  <div class=opts>${x.opts.map((o,k)=>`<button class="opt${a?(o===x.p?' ok':k===Q.sel?' ko':' dim'):''}"${a?' disabled':''} onclick="qPick(${k})">${esc(o)}</button>`).join('')}</div>
+  ${a?`<div class=wbtn><button onclick="speak(${x.c.i})">🔊 Réécouter</button><button style="background:var(--ac);color:#fff" onclick="qNext()">${Q.i+1<n?'Suivant':'Terminer'}</button></div>`:''}</div>`;
+}
+function qPick(k){
+  if(Q.sel!=null)return;const x=Q.it[Q.i];Q.sel=k;const ok=x.opts[k]===x.p;if(ok)Q.ok++;Q.res.push({c:x.c,p:x.p,ok});
+  quizV();if(!Q.aud&&S.auto)speak(x.c.i);
+}
+function qNext(){Q.i++;Q.sel=null;quizV();if(Q.aud&&Q.i<Q.it.length)speak(Q.it[Q.i].c.i)}
+function qQuit(){Q=null;render()}
+function qEnd(){
+  const bad=Q.res.filter(r=>!r.ok);
+  $('#view').innerHTML=`<div style="text-align:center"><h1 style="margin-top:24px">${Q.ok}/${Q.it.length}</h1><p class=mu>${Math.round(Q.ok/Q.it.length*100)} % de bonnes réponses · ${Q.aud?'Audio tons':'Quiz tons'}</p></div>
+  ${bad.length?`<h3>À revoir</h3>${bad.map(r=>`<div class=it onclick="speak(${r.c.i})"><span class=h>${esc(r.c.hanzi)}</span><div class=m>${esc(r.p)}<small>${esc(r.c.zhuyin)}${r.c.meaning?' · '+esc(r.c.meaning):''}</small></div><span>🔊</span></div>`).join('')}`:'<p class=mu style="text-align:center">Aucune erreur 🎉</p>'}
+  <button class=go onclick="qQuit()">Retour</button>`;
+}
+
+/* ---------- Mode Mémo (16 tuiles par planche : 8 paires chinois ↔ anglais) ---------- */
+const hasM=c=>!!(c.meaning&&c.meaning.trim());
+function memoBoards(list,maxB,rnd){
+  const src=list.filter(hasM),rem=rnd?shuf(src.slice()):src.slice(),boards=[];
+  while(rem.length>=2&&(!maxB||boards.length<maxB)){
+    const b=[],sh=new Set(),sm=new Set(),next=[];
+    for(const c of rem){
+      const hk=c.hanzi.trim(),mk=c.meaning.trim().toLowerCase();
+      if(b.length<8&&!sh.has(hk)&&!sm.has(mk)){b.push(c);sh.add(hk);sm.add(mk)}
+      else next.push(c);
+    }
+    if(b.length<2)break;
+    boards.push(b);rem.length=0;rem.push(...next);
+  }
+  return boards;
+}
+let M=null;
+function mClear(){if(M&&M.tm){clearTimeout(M.tm);M.tm=null}}
+function mMakeTiles(b){return shuf(b.flatMap(c=>[{id:c.id,c,k:'zh',done:false},{id:c.id,c,k:'en',done:false}]))}
+function startM(){
+  const boards=memoBoards(vis(),S.mb??1,true);
+  if(!boards.length)return;
+  dd='';mClear();
+  M={boards,bi:0,tiles:mMakeTiles(boards[0]),open:[],bad:[],tm:null,moves:0,err:0,last:null,miss:{},t0:Date.now(),dur:0,end:false};
+  render();
+}
+function mQuit(){mClear();M=null;render()}
+function mNextBoard(){
+  if(!M)return;
+  mClear();M.bi++;M.tiles=mMakeTiles(M.boards[M.bi]);M.open=[];M.bad=[];M.last=null;memoV();
+}
+function mTap(idx){
+  if(!M||M.end)return;
+  const t=M.tiles[idx];
+  if(!t||t.done)return;
+  if(M.tm){clearTimeout(M.tm);M.tm=null;M.bad=[];M.open=[]}
+  if(M.open.length===1){
+    if(M.open[0]===idx){M.open=[];memoV();return}
+    if(M.tiles[M.open[0]].k===t.k){M.open=[idx];memoV();return}
+  }
+  M.open.push(idx);
+  if(M.open.length<2){memoV();return}
+  const [i1,i2]=M.open,a=M.tiles[i1],b=M.tiles[i2];
+  M.moves++;
+  if(a.id===b.id&&a.k!==b.k){
+    a.done=b.done=true;M.open=[];M.last=a.c;
+    if(S.auto)speak(a.c.i);
+    if(M.tiles.every(x=>x.done)&&M.bi+1>=M.boards.length)M.dur=Date.now()-M.t0;
+    memoV();
+  }else{
+    M.err++;
+    M.miss[a.id]=(M.miss[a.id]||0)+1;
+    if(b.id!==a.id)M.miss[b.id]=(M.miss[b.id]||0)+1;
+    M.bad=[i1,i2];memoV();
+    M.tm=setTimeout(()=>{if(!M)return;M.tm=null;M.bad=[];M.open=[];memoV()},550);
+  }
+}
+function mTileFz(t){
+  if(t.k==='zh'){const n=[...t.c.hanzi].length;return n<=1?'mzh1':n===2?'mzh2':n===3?'mzh3':'mzh4'}
+  const n=t.c.meaning.length;return n<=12?'men1':n<=28?'men2':'men3';
+}
+function memoV(){
+  if(M.end)return mEnd();
+  const totP=M.boards.reduce((s,b)=>s+b.length,0);
+  const prevP=M.boards.slice(0,M.bi).reduce((s,b)=>s+b.length,0);
+  const bP=M.boards[M.bi].length,bD=M.tiles.filter(t=>t.done).length/2,allDone=bD===bP;
+  const pct=(prevP+bD)/totP*100,n=M.tiles.length,cols=n<=4?2:n<=6?3:4,rows=Math.ceil(n/cols);
+  const info=M.boards.length>1?`Planche ${M.bi+1}/${M.boards.length} · ${bD}/${bP}`:`${bD}/${bP} paires${M.err?' · '+M.err+' ✗':''}`;
+  const tiles=M.tiles.map((t,idx)=>{
+    const open=M.open.includes(idx),bad=M.bad.includes(idx);
+    const cls=['mt',t.k,t.done?'ok':'',open&&!bad?'sel':'',bad?'ko':'',mTileFz(t)].filter(Boolean).join(' ');
+    const txt=t.k==='zh'?esc(t.c.hanzi):esc(t.c.meaning);
+    return `<button class="${cls}"${t.done?' disabled':''} onclick="mTap(${idx})"><span>${txt}</span></button>`;
+  }).join('');
+  const fb=M.last
+    ?`<div class=mfb onclick="speak(${M.last.i})"><b class=h>${esc(M.last.hanzi)}</b><div class=m>${esc(M.last.pinyin)} ${esc(M.last.zhuyin)}<small>${esc(M.last.meaning)}</small></div><span>🔊</span></div>`
+    :`<div class="mfb empty"><span class=mu>Associe chaque mot chinois à sa traduction anglaise</span></div>`;
+  const nextBtn=allDone
+    ?(M.bi+1<M.boards.length
+      ?`<button class=go style="margin-top:10px" onclick="mNextBoard()">Planche suivante (${M.bi+2}/${M.boards.length}) →</button>`
+      :`<button class=go style="margin-top:10px" onclick="M.end=true;memoV()">Voir le résumé</button>`)
+    :'';
+  $('#view').innerHTML=`<div class=rv><div class=top><button class=x onclick="mQuit()">✕</button><div class=bar><i style="width:${pct}%"></i></div><span>${info}</span></div>
+  <div class=mgrid style="--mc:${cols};--mr:${rows}">${tiles}</div>${fb}${nextBtn}</div>`;
+}
+function mEnd(){
+  const all=M.boards.flat(),pairs=all.length,sec=Math.max(1,Math.round((M.dur||Date.now()-M.t0)/1000));
+  const tm=sec>=60?Math.floor(sec/60)+' min '+String(sec%60).padStart(2,'0')+' s':sec+' s';
+  const bad=all.filter(c=>M.miss[c.id]).sort((a,b)=>M.miss[b.id]-M.miss[a.id]);
+  const ok=all.filter(c=>!M.miss[c.id]);
+  const row=c=>`<div class=it onclick="speak(${c.i})"><span class=h>${esc(c.hanzi)}</span><div class=m><div>${esc(c.pinyin)} ${esc(c.zhuyin)}</div><div class=em>${esc(c.meaning)}</div></div><span>🔊</span></div>`;
+  $('#view').innerHTML=`<div style="text-align:center"><h1 style="margin-top:24px">完成</h1>
+  <p class=mu>${pl(pairs,'paire')} · ${pl(M.moves,'essai')}${M.err?' · '+pl(M.err,'erreur'):' · sans erreur 🎉'} · ${tm}</p></div>
+  ${bad.length?`<h3>À revoir (${bad.length})</h3>${bad.map(row).join('')}`:''}
+  ${ok.length?`<h3>${bad.length?'Autres paires':'Toutes les paires'} (${ok.length})</h3>${ok.map(row).join('')}`:''}
+  <div class=wbtn style="margin-top:16px"><button onclick="mQuit()">Retour</button><button style="background:var(--ac);color:#fff" onclick="startM()">Rejouer</button></div>`;
+}
+
 /* ---------- Démarrage ---------- */
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;sess=null;W=null;wr=null;dd='';render()});
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;sess=null;W=null;wr=null;Q=null;mClear();M=null;dd='';render()});
 $('#view').innerHTML='<p class=mu>Chargement…</p>';
 load().then(render);
 window.speechSynthesis?.getVoices();
