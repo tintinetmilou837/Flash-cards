@@ -6,7 +6,7 @@ Site web installable (PWA) pour réviser des cartes en chinois traditionnel (car
 - `index.html`, `app.js`, `style.css` : l'application
 - `sw.js`, `manifest.webmanifest`, `icons/` : installation et fonctionnement hors ligne
 - `vendor/` : bibliothèque de tracé Hanzi Writer
-- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck) et `decks/index.json`
+- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck), `decks/index.json` et optionnellement `decks/examples.json` (phrases d'exemple intégrées hors ligne)
 
 ## Mise en ligne
 1. Crée un dépôt **public** sur GitHub (ex. `Flash-cards`).
@@ -16,7 +16,7 @@ Site web installable (PWA) pour réviser des cartes en chinois traditionnel (car
 
 ## Mettre à jour l'application
 Remplace les fichiers modifiés dans le dépôt (*Add file → Upload files*, les fichiers de même nom sont remplacés). Ne renvoie pas le dossier `decks` si tu y as déjà mis tes CSV.
-Attends environ une minute, puis ferme complètement l'app et rouvre-la **deux fois**. Le numéro de version est affiché tout en bas de Réglages. Le bouton « Forcer la mise à jour de l'application » vide le cache de l'app (pas ta progression ni la copie locale des decks) et recharge.
+Attends environ une minute, puis ferme complètement l'app et rouvre-la **deux fois**. Le numéro de version est affiché tout en bas de Réglages. Le bouton « Forcer la mise à jour de l'application » vide le cache de l'app (pas ta progression ni la copie locale des decks et des exemples) et recharge.
 
 ## Ajouter des mots
 L'application charge automatiquement tous les fichiers `.csv` du dossier `decks/` sur GitHub **et**, si une URL Google Apps Script est renseignée dans Réglages, y **ajoute** les cartes provenant du Google Sheet (les deux sources sont fusionnées).
@@ -59,11 +59,11 @@ Première ligne = en-têtes (UTF-8) :
 
 ## Réviser
 - **Recto** : uniquement le caractère (ou le mot), dont la taille s'adapte à la longueur.
-- **Verso** : caractère, pinyin, zhuyin, traduction, bouton 🔊 (lecture automatique réglable) et **phrase d'exemple** (phrase simple en chinois traditionnel avec le mot mis en évidence, son pinyin, sa traduction anglaise, un bouton 🔊 pour écouter la phrase et un bouton ↻ pour changer d'exemple).
-  - Les phrases d'exemple sont préchargées en arrière-plan dès l'affichage du recto et gardées en cache hors ligne après leur premier chargement.
-  - Par défaut (sans configuration), elles proviennent de **Tatoeba** (en privilégiant les phrases courtes en chinois traditionnel, avec pinyin généré automatiquement).
-  - En option dans **Réglages → Phrases d'exemple**, tu peux renseigner une clé API gratuite **Google AI Studio (Gemini)** (stockée uniquement sur ton appareil) pour générer sur mesure des phrases simples en chinois traditionnel de Taïwan pour n'importe quel mot.
-  - Si ton CSV ou Google Sheet contient déjà des colonnes `example` / `example_pinyin` / `example_en`, elles sont affichées en priorité.
+- **Verso** : caractère, pinyin, zhuyin, traduction, bouton 🔊 (lecture automatique réglable) et **phrase d'exemple** (phrase simple en chinois traditionnel avec le mot mis en évidence, son pinyin, sa traduction anglaise, un bouton 🔊 pour écouter la phrase, un bouton ✎ pour ajouter ou modifier l'exemple, et un bouton ↻ pour changer d'exemple).
+  - **100 % hors ligne :** toutes les phrases d'exemple enregistrées sont conservées durablement dans l'appareil (sans limite de nombre) et chargées instantanément sans connexion Internet.
+  - Dans **Réglages → Phrases d'exemple hors ligne**, touche **⬇ Télécharger les exemples hors ligne** une fois connecté pour pré-enregistrer les exemples de tous tes mots en une seule fois. La recherche Tatoeba couvre le chinois traditionnel et le chinois simplifié (converti automatiquement en chinois traditionnel de Taïwan via OpenCC).
+  - Tu peux ensuite **Exporter `examples.json`** et le déposer dans `decks/examples.json` sur GitHub (ou l'importer sur un autre appareil) pour que toutes les phrases soient intégrées de façon permanente dans l'application.
+  - Si ton CSV ou Google Sheet contient déjà des colonnes `example` / `example_pinyin` / `example_en`, elles sont affichées en priorité. Une option avancée dans Réglages permet aussi, si souhaité, de renseigner une clé API Gemini gratuite.
 - **Niveaux** : Nouveau → F (oublié) · E · D · C · B · A (maîtrisé). Prochaine révision : F ≈ 10 min, E 1 j, D 3 j, C 7 j, B 14 j, A 30 j. Oublié → F · Difficile → −1 · Bien → +1 · Facile → +2 (une carte nouvelle démarre à F, E, D ou B).
 - **Filtrer par niveau** : les tuiles Nouveau / A à F en haut de Réviser sont cliquables. Touche une ou plusieurs tuiles (par exemple F et E) pour ne garder que ces cartes ; rien de sélectionné = tous les niveaux. Le filtre s'applique aussi à Tableau, Mémo et Écriture. Les nombres affichés sur les tuiles tiennent compte des filtres decks et tags, pas du filtre de niveau.
 
@@ -99,7 +99,7 @@ Deux sous-onglets, **Flashcards** et **Écriture**, chacun avec ses statistiques
 - Écriture : chaque tracé terminé compte (un « Recommencer » après un résultat compte comme un nouvel essai) ; le taux de réussite = tracés Bien ou Parfait.
 
 ## Réglages
-Audio automatique, phrases d'exemple au verso (avec clé API Gemini optionnelle), source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée.
+Audio automatique, phrases d'exemple au verso, téléchargement hors ligne et export/import de `examples.json`, source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée.
 
 ## Notes
 - La progression est stockée dans le navigateur de l'appareil : fais un export JSON de temps en temps. L'icône de l'écran d'accueil et Safari ont chacun leurs propres données, et chaque appareil (iPhone, iPad) aussi.
@@ -107,4 +107,4 @@ Audio automatique, phrases d'exemple au verso (avec clé API Gemini optionnelle)
 - L'audio utilise la voix mandarin de l'appareil (zh-TW). Si elle manque : Réglages iOS → Accessibilité → Contenu énoncé → Voix → Chinois → Taïwan. Vérifie aussi l'interrupteur silencieux.
 
 ## Crédits
-Tracés : [Hanzi Writer](https://hanziwriter.org) (licence MIT, fichier dans `vendor/`) et données Make Me a Hanzi (Arphic Public License). Pinyin automatique : [pinyin-pro](https://github.com/zh-lx/pinyin-pro) (licence MIT). Phrases d'exemple : [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR) ou Google Gemini (optionnel).
+Tracés : [Hanzi Writer](https://hanziwriter.org) (licence MIT, fichier dans `vendor/`) et données Make Me a Hanzi (Arphic Public License). Pinyin automatique : [pinyin-pro](https://github.com/zh-lx/pinyin-pro) (licence MIT). Conversion simplifié → traditionnel : [opencc-js](https://github.com/nk2028/opencc-js) (licence MIT). Phrases d'exemple : [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR).
