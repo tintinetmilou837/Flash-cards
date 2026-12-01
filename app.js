@@ -1,10 +1,12 @@
 'use strict';
-const VER='v18 · 30 nov. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
+const VER='v19 · 1 déc. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
 const DRV_URL=''; // Optionnel : colle ici l'URL de ton Google Apps Script (sinon renseigne-la dans Réglages)
+const SNAP_KEY='zh.snap',SNAP_CACHE='./_cards_snapshot.json';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S=JSON.parse(localStorage.getItem(KEY)||'null')||{c:{},size:50,auto:true};
 let cards=[],tab='home',dd='',ddq='',tq='',sess=null,qs='',calM=null,chartN=7,loadErr='';
+let snap={gh:[],dr:[],drUrl:''},pendingSnap=null,loading=false;
 const dk=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
 const save=()=>localStorage.setItem(KEY,JSON.stringify(S));
@@ -86,13 +88,16 @@ function loadPinyinLib(){
   pyProm=(async()=>{
     for(const src of PY_CDNS){
       const ok=await new Promise(res=>{
+        let done=false;const fin=v=>{if(!done){done=true;clearTimeout(tm);res(v)}};
+        const tm=setTimeout(()=>fin(false),7000);
         const s=document.createElement('script');s.src=src;s.crossOrigin='anonymous';
-        s.onload=()=>res(!!(window.pinyinPro&&window.pinyinPro.pinyin));
-        s.onerror=()=>res(false);
+        s.onload=()=>fin(!!(window.pinyinPro&&window.pinyinPro.pinyin));
+        s.onerror=()=>fin(false);
         document.head.appendChild(s);
       });
       if(ok)return window.pinyinPro;
     }
+    pyProm=null;
     return null;
   })();
   return pyProm;
@@ -175,58 +180,165 @@ async function enrichReadings(list){
   }
 }
 
-/* ---------- Chargement des decks (GitHub decks/ + Google Drive via Apps Script) ---------- */
+/* ---------- Persistance locale des decks (ouverture instantanée + résilience hors ligne) ---------- */
 const drvUrl=()=>((S.drv??DRV_URL)||'').trim();
-async function loadDrive(u){
-  let data=null;
-  const sep=u.includes('?')?'&':'?';
+const cleanCard=c=>({id:c.id,deck:c.deck,hanzi:c.hanzi,pinyin:c.pinyin||'',zhuyin:c.zhuyin||'',meaning:c.meaning||'',tags:Array.isArray(c.tags)?c.tags:[]});
+const snapSig=sn=>JSON.stringify([sn.drUrl,sn.gh.map(cleanCard),sn.dr.map(cleanCard)]);
+function applySnap(sn){
+  if(sn)snap=sn;
+  cards=[...snap.gh,...snap.dr].map(cleanCard);
+  cards.forEach((c,i)=>c.i=i);
+}
+function flushPending(){if(pendingSnap&&!sess&&!W&&!Q&&!M){applySnap(pendingSnap);pendingSnap=null}}
+function hydrateSync(){
   try{
-    const r=await fetch(u+sep+'t='+Date.now(),{redirect:'follow'});
-    if(!r.ok)throw new Error('HTTP '+r.status);
-    data=await r.json();
-    if(data&&data.error)throw new Error(data.error);
-    if(!data||!Array.isArray(data.decks))throw new Error('Format JSON invalide');
+    const raw=JSON.parse(localStorage.getItem(SNAP_KEY)||'null');
+    if(raw&&(Array.isArray(raw.gh)||Array.isArray(raw.dr))){
+      const u=drvUrl();
+      applySnap({gh:raw.gh||[],dr:u&&raw.drUrl===u?(raw.dr||[]):[],drUrl:u});
+      return cards.length>0;
+    }
+  }catch(e){}
+  return false;
+}
+async function hydrateAsync(){
+  const u=drvUrl();
+  try{
+    const c=await caches.open('hanzi-data'),m=await c.match(SNAP_CACHE);
+    if(m){
+      const raw=await m.json();
+      if(raw&&(Array.isArray(raw.gh)||Array.isArray(raw.dr))){
+        applySnap({gh:raw.gh||[],dr:u&&raw.drUrl===u?(raw.dr||[]):[],drUrl:u});
+        if(cards.length)return true;
+      }
+    }
+  }catch(e){}
+  // Compatibilité avec le cache Drive des versions précédentes
+  if(u){
+    let data=null;
+    try{const c=await caches.open('hanzi-data'),m=await c.match('./_drive_decks.json');if(m)data=await m.json()}catch(e){}
+    if(!data)try{data=JSON.parse(localStorage.getItem('zh.drv_cache')||'null')}catch(e){}
+    if(data&&Array.isArray(data.decks)){
+      const dr=data.decks.flatMap(d=>{const rows=Array.isArray(d.rows)?d.rows:(d.csv?parseCSV(d.csv):[]);return rows.length?toCards(rows,d.name||'Google Sheet'):[]});
+      if(dr.length){await enrichReadings(dr);applySnap({gh:snap.gh,dr,drUrl:u});return true}
+    }
+  }
+  return false;
+}
+async function saveSnap(sn){
+  const payload={gh:sn.gh.map(cleanCard),dr:sn.dr.map(cleanCard),drUrl:sn.drUrl||''};
+  const txt=JSON.stringify(payload);
+  try{localStorage.setItem(SNAP_KEY,txt)}catch(e){}
+  try{const c=await caches.open('hanzi-data');await c.put(SNAP_CACHE,new Response(txt,{headers:{'Content-Type':'application/json'}}))}catch(e){}
+}
+
+/* ---------- Chargement des decks (GitHub decks/ + Google Drive via Apps Script) ---------- */
+async function fetchT(u,opt={},ms=15000){
+  const ac=typeof AbortController!=='undefined'?new AbortController():null;
+  const tm=ac?setTimeout(()=>ac.abort(),ms):null;
+  try{return await fetch(u,ac?{...opt,signal:ac.signal}:opt)}
+  finally{if(tm)clearTimeout(tm)}
+}
+async function loadDrive(u,prevDr){
+  let data=null,lastErr=null;
+  const sep=u.includes('?')?'&':'?';
+  for(let attempt=0;attempt<2;attempt++){
+    try{
+      const r=await fetchT(u+sep+'t='+Date.now(),{redirect:'follow'},15000);
+      if(!r.ok){const err=new Error('HTTP '+r.status);err.fatal=r.status>=400&&r.status<500;throw err}
+      const j=await r.json();
+      if(j&&j.error){const err=new Error(j.error);err.fatal=true;throw err}
+      if(!j||!Array.isArray(j.decks)){const err=new Error('Format JSON invalide');err.fatal=true;throw err}
+      data=j;break;
+    }catch(e){
+      lastErr=e;
+      if(e&&e.fatal)break;
+      if(attempt===0)await new Promise(r=>setTimeout(r,1200));
+    }
+  }
+  if(data){
     try{const c=await caches.open('hanzi-data');await c.put('./_drive_decks.json',new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}}))}catch(e){}
     try{localStorage.setItem('zh.drv_cache',JSON.stringify(data))}catch(e){}
-  }catch(e){
-    loadErr='Google Drive inaccessible ('+(e.message||'hors ligne')+') — copie hors ligne utilisée si disponible.';
-    try{const c=await caches.open('hanzi-data'),m=await c.match('./_drive_decks.json');if(m)data=await m.json()}catch(e2){}
-    if(!data)try{data=JSON.parse(localStorage.getItem('zh.drv_cache')||'null')}catch(e2){}
+    const list=data.decks.flatMap(d=>{
+      const rows=Array.isArray(d.rows)?d.rows:(d.csv?parseCSV(d.csv):[]);
+      return rows.length?toCards(rows,d.name||'Google Sheet'):[];
+    });
+    return {ok:true,cards:list};
   }
-  if(!data||!Array.isArray(data.decks))return[];
-  return data.decks.flatMap(d=>{
-    const rows=Array.isArray(d.rows)?d.rows:(d.csv?parseCSV(d.csv):[]);
-    return rows.length?toCards(rows,d.name||'Google Sheet'):[];
-  });
+  loadErr='Google Drive inaccessible ('+(lastErr&&lastErr.message?lastErr.message:'hors ligne')+') — copie hors ligne utilisée si disponible.';
+  if(prevDr&&prevDr.length)return {ok:false,cards:prevDr};
+  try{const c=await caches.open('hanzi-data'),m=await c.match('./_drive_decks.json');if(m)data=await m.json()}catch(e){}
+  if(!data)try{data=JSON.parse(localStorage.getItem('zh.drv_cache')||'null')}catch(e){}
+  if(data&&Array.isArray(data.decks)){
+    const list=data.decks.flatMap(d=>{
+      const rows=Array.isArray(d.rows)?d.rows:(d.csv?parseCSV(d.csv):[]);
+      return rows.length?toCards(rows,d.name||'Google Sheet'):[];
+    });
+    return {ok:false,cards:list};
+  }
+  return {ok:false,cards:[]};
 }
-async function deckList(){
-  let l=null;
+async function deckList(prevNames){
+  let l=null,src='';
   const m=location.hostname.match(/^(.+)\.github\.io$/),p=location.pathname.split('/')[1],repo=p&&!p.includes('.')?p:location.hostname;
-  try{if(m){const r=await fetch(`https://api.github.com/repos/${m[1]}/${repo}/contents/decks`);if(r.ok)l=(await r.json()).map(x=>x.name)}}catch(e){}
-  if(!l)try{const r=await fetch('decks/index.json',{cache:'no-cache'});if(r.ok)l=await r.json()}catch(e){}
-  if(l)localStorage.setItem('zh.decks',JSON.stringify(l));else l=JSON.parse(localStorage.getItem('zh.decks')||'[]');
-  return l.filter(n=>/\.csv$/i.test(n));
+  try{if(m){const r=await fetchT(`https://api.github.com/repos/${m[1]}/${repo}/contents/decks`,{},8000);if(r.ok){const j=await r.json();if(Array.isArray(j)){l=j.map(x=>x.name);src='api'}}}}catch(e){}
+  if(!l)try{const r=await fetchT('decks/index.json',{cache:'no-cache'},6000);if(r.ok){const j=await r.json();if(Array.isArray(j)&&(j.length||!prevNames.length)){l=j;src='index'}}}catch(e){}
+  if(l&&(src==='api'||l.length))try{localStorage.setItem('zh.decks',JSON.stringify(l))}catch(e){}
+  if(!l){
+    let cached=[];try{cached=JSON.parse(localStorage.getItem('zh.decks')||'[]')}catch(e){}
+    l=[...new Set([...(Array.isArray(cached)?cached:[]),...prevNames])];
+  }
+  return {names:l.filter(n=>/\.csv$/i.test(n)),src};
 }
-async function loadGithub(){
-  const names=await deckList();
-  const res=await Promise.all(names.map(async n=>{try{
-    const r=await fetch('decks/'+encodeURIComponent(n),{cache:'no-cache'});if(!r.ok)return[];
-    const rows=parseCSV(await r.text());return rows.length?toCards(rows,n.replace(/\.csv$/i,'')):[];
-  }catch(e){return[]}}));
-  return res.flat();
+async function loadGithub(prevGh){
+  const byDeck={};
+  (prevGh||[]).forEach(c=>(byDeck[c.deck]||(byDeck[c.deck]=[])).push(c));
+  const prevNames=Object.keys(byDeck).map(d=>d+'.csv');
+  const {names,src}=await deckList(prevNames);
+  if(!names.length)return src==='api'?[]:(prevGh||[]);
+  const res=await Promise.all(names.map(async n=>{
+    const dn=n.replace(/\.csv$/i,'');
+    try{
+      const r=await fetchT('decks/'+encodeURIComponent(n),{cache:'no-cache'},10000);
+      if(!r.ok)return byDeck[dn]||[];
+      const rows=parseCSV(await r.text());
+      return rows.length?toCards(rows,dn):(byDeck[dn]||[]);
+    }catch(e){return byDeck[dn]||[]}
+  }));
+  const flat=res.flat();
+  return flat.length?flat:(prevGh||[]);
 }
-async function load(){
-  loadErr='';
-  const u=drvUrl();
-  const [gh,dr]=await Promise.all([loadGithub(),u?loadDrive(u):Promise.resolve([])]);
-  cards=[...gh,...dr];
-  await enrichReadings(cards);
-  cards.forEach((c,i)=>c.i=i);
+async function load(bg){
+  if(loading&&bg)return;
+  loading=true;
+  try{
+    loadErr='';
+    const u=drvUrl(),prevGh=snap.gh||[],prevDr=u&&snap.drUrl===u?(snap.dr||[]):[];
+    const [gh,drRes]=await Promise.all([
+      loadGithub(prevGh),
+      u?loadDrive(u,prevDr):Promise.resolve({ok:true,cards:[]})
+    ]);
+    const dr=drRes.cards||[];
+    await enrichReadings(gh);
+    await enrichReadings(dr);
+    const nextSnap={gh,dr,drUrl:u};
+    const changed=snapSig(nextSnap)!==snapSig(snap);
+    await saveSnap(nextSnap);
+    const busy=!!(sess||W||Q||M||(bg&&(dd||document.activeElement?.tagName==='INPUT')));
+    if(busy){if(changed)pendingSnap=nextSnap}
+    else{
+      applySnap(nextSnap);
+      pendingSnap=null;
+      if(!bg||changed||tab==='settings')render();
+    }
+  }catch(e){
+    if(!cards.length)render();
+  }finally{loading=false}
 }
 
 /* ---------- Audio (voix mandarin de l'appareil) ---------- */
 function speak(i){
-  const s=window.speechSynthesis;if(!s)return;s.cancel();
+  const s=window.speechSynthesis;if(!s||!cards[i])return;s.cancel();
   const u=new SpeechSynthesisUtterance(cards[i].hanzi);u.lang='zh-TW';u.rate=.8;
   const v=s.getVoices().find(v=>/zh[-_]TW/i.test(v.lang));if(v)u.voice=v;s.speak(u);
 }
@@ -251,7 +363,7 @@ function start(){
   const m=S.sm||'std',q=pick(m==='win'?(S.wz||0):S.size);if(!q.length)return;dd='';
   sess={q,total:q.length,done:0,fail:0,flip:false,rq:new Set(),t0:Date.now(),mode:m};render();
 }
-function quit(){sess=null;render()}
+function quit(){sess=null;flushPending();render()}
 function flip(){sess.flip=true;if(S.auto)speak(cards.indexOf(sess.q[0]));review(1)}
 function rate(r){
   const c=sess.q.shift(),s=ens(c);
@@ -268,6 +380,7 @@ function rate(r){
 
 /* ---------- Vues ---------- */
 function render(){
+  flushPending();
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab));
   $('nav').style.display=sess||W||Q||M?'none':'';
   sess?review():W?writeS():Q?quizV():M?memoV():({home:homeV,cards:listV,write:writeV,stats:statsV,settings:setV})[tab]();
@@ -305,7 +418,7 @@ function homeV(){
       +(qz?sgb('qn',[[10,'10'],[20,'20'],[30,'30']],20,'homeV'):sm==='win'?sgb('wz',[[0,'Toutes'],[50,'50'],[80,'80'],[100,'100']],0,'homeV'):sgb('size',[[50,'50'],[80,'80'],[100,'100']],50,'homeV'));
   const goLbl=mm?(mb.length?`${pl(mb.length,'planche')} · ${mt} tuiles`:'0 planche'):pl(cnt,qz?'question':'carte');
   $('#view').innerHTML=`<h1>漢字卡</h1>${rmSeg()}`+(!cards.length
-    ?`<p class=mu>Aucune carte chargée. Ajoute un fichier .csv dans decks/ ou configure un lien Google Drive dans Réglages, puis recharge.</p>${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`
+    ?(loading?`<p class=mu>Chargement des decks…</p>`:`<p class=mu>Aucune carte chargée. Ajoute un fichier .csv dans decks/ ou configure un lien Google Drive dans Réglages, puis recharge.</p>${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`)
     :`${lsel()}
     <p class=mu style="margin:6px 2px 0">${due} à revoir aujourd'hui · ${pl(v.length,'carte')}${qz?' · '+nq+' avec tons':mm?' · '+nm+' avec traduction':''}</p>
     ${fsel()}
@@ -341,15 +454,13 @@ function setV(){
   <label class=btn>Importer une sauvegarde<input type=file accept=".json,application/json" hidden onchange="imp(this.files[0])"></label>
   <h3>Application</h3>
   <button class=btn onclick="upd()">Forcer la mise à jour de l'application</button>
-  <p class=mu style="text-align:center">Version ${VER}</p>
-  <button class=btn style="color:var(--gF)" onclick="rst()">Tout réinitialiser (progression, historique, tags)</button>`;
+  <p class=mu style="text-align:center">Version ${VER}</p>`;
 }
 async function saveDrv(){S.drv=($('#drvu').value||'').trim();save();await reload()}
 async function upd(){try{const r=await navigator.serviceWorker.getRegistrations();await Promise.all(r.map(x=>x.unregister()));const k=await caches.keys();await Promise.all(k.filter(x=>x!=='hanzi-data').map(x=>caches.delete(x)))}catch(e){}location.reload()}
-async function reload(){$('#view').innerHTML='<p class=mu>Chargement…</p>';await load();render()}
+async function reload(){$('#view').innerHTML='<p class=mu>Chargement…</p>';await load(false);render()}
 function exp(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.download='hanzi-progress-'+new Date().toISOString().slice(0,10)+'.json';a.click()}
 async function imp(f){if(!f)return;try{const o=JSON.parse(await f.text());if(!o.c)throw 0;S={size:50,auto:true,...o};save();render();alert('Sauvegarde importée')}catch(e){alert('Fichier invalide')}}
-function rst(){if(confirm('Effacer la progression, l\'historique et les tags ajoutés ?')){S.c={};S.h={};S.hw={};S.w={};save();render()}}
 
 
 /* ---------- Historique (flashcards + écriture) ---------- */
@@ -429,7 +540,7 @@ function wStart(){
   it.forEach(x=>fetch(hwURL(x.ch)).catch(()=>{})); // préchargement : sert aussi de cache hors ligne
   sess=null;W={it,i:0,res:[],mode:S.wm||1};render();
 }
-function wQuit(){W=null;wr=null;render()}
+function wQuit(){W=null;wr=null;flushPending();render()}
 function wNext(){W.i++;writeS()}
 function writeS(){
   if(W.i>=W.it.length)return wEnd();
@@ -537,7 +648,7 @@ function qPick(k){
   quizV();if(!Q.aud&&S.auto)speak(x.c.i);
 }
 function qNext(){Q.i++;Q.sel=null;quizV();if(Q.aud&&Q.i<Q.it.length)speak(Q.it[Q.i].c.i)}
-function qQuit(){Q=null;render()}
+function qQuit(){Q=null;flushPending();render()}
 function qEnd(){
   const bad=Q.res.filter(r=>!r.ok);
   $('#view').innerHTML=`<div style="text-align:center"><h1 style="margin-top:24px">${Q.ok}/${Q.it.length}</h1><p class=mu>${Math.round(Q.ok/Q.it.length*100)} % de bonnes réponses · ${Q.aud?'Audio tons':'Quiz tons'}</p></div>
@@ -571,7 +682,7 @@ function startM(){
   M={boards,bi:0,tiles:mMakeTiles(boards[0]),open:[],bad:[],tm:null,moves:0,err:0,last:null,miss:{},t0:Date.now(),dur:0,end:false};
   render();
 }
-function mQuit(){mClear();M=null;render()}
+function mQuit(){mClear();M=null;flushPending();render()}
 function mNextBoard(){
   if(!M)return;
   mClear();M.bi++;M.tiles=mMakeTiles(M.boards[M.bi]);M.open=[];M.bad=[];M.last=null;memoV();
@@ -644,8 +755,22 @@ function mEnd(){
 }
 
 /* ---------- Démarrage ---------- */
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;sess=null;W=null;wr=null;Q=null;mClear();M=null;dd='';render()});
-$('#view').innerHTML='<p class=mu>Chargement…</p>';
-load().then(render);
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;sess=null;W=null;wr=null;Q=null;mClear();M=null;dd='';flushPending();render()});
+(async()=>{
+  if(hydrateSync()){
+    render();
+    load(true);
+  }else{
+    $('#view').innerHTML='<p class=mu>Chargement…</p>';
+    if(await hydrateAsync()){
+      render();
+      load(true);
+    }else{
+      await load(false);
+      render();
+    }
+  }
+})();
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!cards.length&&!loading)load(true)});
 window.speechSynthesis?.getVoices();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');

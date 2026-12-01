@@ -16,23 +16,26 @@ Site web installable (PWA) pour réviser des cartes en chinois traditionnel (car
 
 ## Mettre à jour l'application
 Remplace les fichiers modifiés dans le dépôt (*Add file → Upload files*, les fichiers de même nom sont remplacés). Ne renvoie pas le dossier `decks` si tu y as déjà mis tes CSV.
-Attends environ une minute, puis ferme complètement l'app et rouvre-la **deux fois**. Le numéro de version est affiché tout en bas de Réglages. Le bouton « Forcer la mise à jour de l'application » vide le cache de l'app (pas ta progression) et recharge.
+Attends environ une minute, puis ferme complètement l'app et rouvre-la **deux fois**. Le numéro de version est affiché tout en bas de Réglages. Le bouton « Forcer la mise à jour de l'application » vide le cache de l'app (pas ta progression ni la copie locale des decks) et recharge.
 
 ## Ajouter des mots
 L'application charge automatiquement tous les fichiers `.csv` du dossier `decks/` sur GitHub **et**, si une URL Google Apps Script est renseignée dans Réglages, y **ajoute** les cartes provenant du Google Sheet (les deux sources sont fusionnées).
+
+### Ouverture instantanée et cache persistant
+Une copie complète des decks (GitHub + Google Sheet, avec pinyin et zhuyin déjà calculés) est enregistrée localement sur l'appareil. À chaque ouverture de l'application, tes decks s'affichent immédiatement sans avoir à cliquer sur « Recharger les decks », même hors ligne. En arrière-plan, l'application vérifie silencieusement les mises à jour et ne supprime jamais les decks en cache en cas de coupure réseau ou de limite d'API.
 
 ### Depuis le dépôt GitHub (`decks/`)
 Dépose un fichier `.csv` dans le dossier `decks/` du dépôt (*Add file → Upload files*). Le nom du fichier devient le nom du deck. Dans l'app : Réglages → Recharger les decks (compte environ une minute avant que GitHub publie le fichier).
 
 ### En complément : depuis un Google Sheet (Google Apps Script)
 Pour ajouter un Google Sheet en plus des decks GitHub (avec synchronisation en un clic et copie hors ligne) :
-1. Ouvre ton Google Sheet → **Extensions → Apps Script**, puis colle un script `@OnlyCurrentDoc` (protégé par un code secret `?key=...`) qui regroupe tous les onglets visibles dans un seul deck au nom du fichier, utilise chaque nom d'onglet comme **tag** et ignore la première ligne d'en-tête.
+1. Ouvre ton Google Sheet → **Extensions → Apps Script**, puis colle un script `@OnlyCurrentDoc` (protégé par un code secret `?key=...`) qui regroupe tous les onglets visibles dans un seul deck au nom du fichier, utilise chaque nom d'onglet comme **tag** (numéroté selon sa position dans le fichier : `1 - ...`, `2 - ...`, etc.) et ignore la première ligne d'en-tête.
 2. Déploie en **Application Web** (*Exécuter en tant que : Moi* · *Qui a accès : Tout le monde*) et copie l'URL `/exec` suivie de `?key=TON_CODE`.
 3. Dans l'app : **Réglages → Source des decks**, colle l'URL puis touche **Enregistrer la source et recharger**. L'URL reste stockée uniquement sur ton appareil (laisse `DRV_URL=''` dans `app.js` sur un dépôt public).
 
 Fonctionnement avec Google Sheets :
 - Le fichier Google Sheet entier forme **un seul deck** (portant le nom du fichier) et chaque onglet visible non vide devient un **tag** appliqué aux cartes de cet onglet. Les onglets masqués et la première ligne d'en-tête sont ignorés.
-- Une copie locale est gardée dans le navigateur pour continuer à fonctionner hors ligne. Après modification du Google Sheet, touche **Réglages → ↻ Recharger les decks**.
+- Une copie locale est gardée dans le navigateur pour afficher tes decks dès l'ouverture et continuer à fonctionner hors ligne. Après modification du Google Sheet, touche **Réglages → ↻ Recharger les decks** si tu veux forcer une synchronisation immédiate.
 - Si l'URL Google Drive est vidée dans Réglages, seuls les decks GitHub sont chargés.
 
 ### Format des colonnes et génération automatique Pinyin / Zhuyin
@@ -86,7 +89,7 @@ Deux sous-onglets, **Flashcards** et **Écriture**, chacun avec ses statistiques
 - Écriture : chaque tracé terminé compte (un « Recommencer » après un résultat compte comme un nouvel essai) ; le taux de réussite = tracés Bien ou Parfait.
 
 ## Réglages
-Audio automatique, source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée, réinitialisation (progression, historique et tags ajoutés).
+Audio automatique, source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée.
 
 ## Notes
 - La progression est stockée dans le navigateur de l'appareil : fais un export JSON de temps en temps. L'icône de l'écran d'accueil et Safari ont chacun leurs propres données, et chaque appareil (iPhone, iPad) aussi.
