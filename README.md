@@ -1,12 +1,12 @@
 # 漢字卡 – Flashcards de chinois traditionnel
 
-Site web installable (PWA) pour réviser des cartes en chinois traditionnel (caractère, pinyin, zhuyin, audio, traduction) et s'entraîner à écrire les caractères trait par trait. Il s'héberge gratuitement sur GitHub Pages et s'ouvre depuis une icône sur l'écran d'accueil de l'iPhone ou de l'iPad.
+Site web installable (PWA) pour réviser des cartes en chinois traditionnel (caractère, pinyin, zhuyin, audio, traduction, phrase d'exemple) et s'entraîner à écrire les caractères trait par trait. Il s'héberge gratuitement sur GitHub Pages et s'ouvre depuis une icône sur l'écran d'accueil de l'iPhone ou de l'iPad.
 
 ## Contenu du dépôt
 - `index.html`, `app.js`, `style.css` : l'application
 - `sw.js`, `manifest.webmanifest`, `icons/` : installation et fonctionnement hors ligne
 - `vendor/` : bibliothèque de tracé Hanzi Writer
-- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck)
+- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck) et `decks/index.json`
 
 ## Mise en ligne
 1. Crée un dépôt **public** sur GitHub (ex. `Flash-cards`).
@@ -22,10 +22,14 @@ Attends environ une minute, puis ferme complètement l'app et rouvre-la **deux f
 L'application charge automatiquement tous les fichiers `.csv` du dossier `decks/` sur GitHub **et**, si une URL Google Apps Script est renseignée dans Réglages, y **ajoute** les cartes provenant du Google Sheet (les deux sources sont fusionnées).
 
 ### Ouverture instantanée et cache persistant
-Une copie complète des decks (GitHub + Google Sheet, avec pinyin et zhuyin déjà calculés) est enregistrée localement sur l'appareil. À chaque ouverture de l'application, tes decks s'affichent immédiatement sans avoir à cliquer sur « Recharger les decks », même hors ligne. En arrière-plan, l'application vérifie silencieusement les mises à jour et ne supprime jamais les decks en cache en cas de coupure réseau ou de limite d'API.
+Une copie complète des decks (GitHub + Google Sheet, avec pinyin et zhuyin déjà calculés) est enregistrée localement sur l'appareil. À chaque ouverture de l'application, tes decks s'affichent immédiatement sans avoir à cliquer sur « Recharger les decks », même hors ligne. En arrière-plan, l'application vérifie silencieusement les mises à jour et ne supprime jamais les decks en cache en cas de coupure réseau ou de limite d'API GitHub.
 
 ### Depuis le dépôt GitHub (`decks/`)
 Dépose un fichier `.csv` dans le dossier `decks/` du dépôt (*Add file → Upload files*). Le nom du fichier devient le nom du deck. Dans l'app : Réglages → Recharger les decks (compte environ une minute avant que GitHub publie le fichier).
+
+**Recommandé (`decks/index.json`) :** l'API publique de GitHub limite les requêtes à 60 par heure par adresse IP (erreur `HTTP 403`). Pour garantir un chargement fiable à 100 % en permanence, liste les noms de tes fichiers `.csv` dans `decks/index.json`, par exemple :
+
+    ["deck1.csv", "deck2.csv"]
 
 ### En complément : depuis un Google Sheet (Google Apps Script)
 Pour ajouter un Google Sheet en plus des decks GitHub (avec synchronisation en un clic et copie hors ligne) :
@@ -45,7 +49,8 @@ Première ligne = en-têtes (UTF-8) :
     貓,māo,ㄇㄠ,animals;lesson 2,chat
 
 - `tags` : plusieurs tags séparés par `;`. `meaning` est optionnel.
-- En-têtes reconnus : caractère = `hanzi`, `chinese`, `chinois`, `漢字`, `正體中文(zh-tw)` ; pinyin = `pinyin`, `拼音`, `拼音(pinyin)` ; zhuyin = `zhuyin`, `bopomofo`, `注音` ; tags = `tags`, `lesson`, `leçon`, `unit`, `category` ; traduction = `meaning`, `english`, `anglais`, `英文(En)`, `definition`, `traduction`. Les colonnes non reconnues sont ignorées.
+- En-têtes reconnus : caractère = `hanzi`, `chinese`, `chinois`, `漢字`, `正體中文(zh-tw)` ; pinyin = `pinyin`, `拼音`, `拼音(pinyin)` ; zhuyin = `zhuyin`, `bopomofo`, `注音` ; tags = `tags`, `lesson`, `leçon`, `unit`, `category` ; traduction = `meaning`, `english`, `anglais`, `英文(En)`, `definition`, `traduction`.
+- Colonnes d'exemple optionnelles : `example` (ou `例句`), `example_pinyin` (optionnel, généré automatiquement si absent) et `example_en`. Les colonnes non reconnues sont ignorées.
 - **Pinyin et Zhuyin automatiques** : si une carte n'a pas de pinyin, l'application le génère automatiquement à partir du chinois traditionnel (via `pinyin-pro`, mis en cache hors ligne après le premier chargement, avec ajustements pour les prononciations usuelles de Taïwan). Si le zhuyin manque, il est généré automatiquement hors ligne à partir du pinyin (tonal ou numéroté). Les pinyin et zhuyin déjà présents dans tes fichiers ne sont jamais écrasés.
 - Une colonne `Lesson` contenant un nombre (`9`) donne le tag « lesson 9 » ; sinon la valeur est gardée telle quelle (`B3_L9`).
 - En CSV : séparateur `,` ou `;` accepté. Depuis Excel : « CSV UTF-8 ».
@@ -53,7 +58,12 @@ Première ligne = en-têtes (UTF-8) :
 - Tags supplémentaires : touche une carte dans l'onglet Cartes (ou « tag » au verso en révision). Ils sont stockés dans l'app, pas dans le fichier source.
 
 ## Réviser
-- **Recto** : uniquement le caractère (ou le mot), dont la taille s'adapte à la longueur. **Verso** : caractère, pinyin, zhuyin, traduction et bouton 🔊 (lecture automatique réglable).
+- **Recto** : uniquement le caractère (ou le mot), dont la taille s'adapte à la longueur.
+- **Verso** : caractère, pinyin, zhuyin, traduction, bouton 🔊 (lecture automatique réglable) et **phrase d'exemple** (phrase simple en chinois traditionnel avec le mot mis en évidence, son pinyin, sa traduction anglaise, un bouton 🔊 pour écouter la phrase et un bouton ↻ pour changer d'exemple).
+  - Les phrases d'exemple sont préchargées en arrière-plan dès l'affichage du recto et gardées en cache hors ligne après leur premier chargement.
+  - Par défaut (sans configuration), elles proviennent de **Tatoeba** (en privilégiant les phrases courtes en chinois traditionnel, avec pinyin généré automatiquement).
+  - En option dans **Réglages → Phrases d'exemple**, tu peux renseigner une clé API gratuite **Google AI Studio (Gemini)** (stockée uniquement sur ton appareil) pour générer sur mesure des phrases simples en chinois traditionnel de Taïwan pour n'importe quel mot.
+  - Si ton CSV ou Google Sheet contient déjà des colonnes `example` / `example_pinyin` / `example_en`, elles sont affichées en priorité.
 - **Niveaux** : Nouveau → F (oublié) · E · D · C · B · A (maîtrisé). Prochaine révision : F ≈ 10 min, E 1 j, D 3 j, C 7 j, B 14 j, A 30 j. Oublié → F · Difficile → −1 · Bien → +1 · Facile → +2 (une carte nouvelle démarre à F, E, D ou B).
 - **Filtrer par niveau** : les tuiles Nouveau / A à F en haut de Réviser sont cliquables. Touche une ou plusieurs tuiles (par exemple F et E) pour ne garder que ces cartes ; rien de sélectionné = tous les niveaux. Le filtre s'applique aussi à Tableau, Mémo et Écriture. Les nombres affichés sur les tuiles tiennent compte des filtres decks et tags, pas du filtre de niveau.
 
@@ -89,13 +99,12 @@ Deux sous-onglets, **Flashcards** et **Écriture**, chacun avec ses statistiques
 - Écriture : chaque tracé terminé compte (un « Recommencer » après un résultat compte comme un nouvel essai) ; le taux de réussite = tracés Bien ou Parfait.
 
 ## Réglages
-Audio automatique, source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée.
+Audio automatique, phrases d'exemple au verso (avec clé API Gemini optionnelle), source des decks (GitHub + URL Google Apps Script optionnelle), liste des decks chargés, rechargement des decks, export / import de la progression (fichier JSON), mise à jour forcée.
 
 ## Notes
 - La progression est stockée dans le navigateur de l'appareil : fais un export JSON de temps en temps. L'icône de l'écran d'accueil et Safari ont chacun leurs propres données, et chaque appareil (iPhone, iPad) aussi.
 - La progression d'une carte est liée au nom du deck : renommer un deck ou déplacer des cartes vers un autre fichier les remet en « Nouveau ».
 - L'audio utilise la voix mandarin de l'appareil (zh-TW). Si elle manque : Réglages iOS → Accessibilité → Contenu énoncé → Voix → Chinois → Taïwan. Vérifie aussi l'interrupteur silencieux.
-- La liste des decks GitHub est lue via l'API publique de GitHub. Si elle ne se charge pas (domaine personnalisé, limite de requêtes), ajoute le nom du fichier dans `decks/index.json`.
 
 ## Crédits
-Tracés : [Hanzi Writer](https://hanziwriter.org) (licence MIT, fichier dans `vendor/`) et données Make Me a Hanzi (Arphic Public License). Pinyin automatique : [pinyin-pro](https://github.com/zh-lx/pinyin-pro) (licence MIT).
+Tracés : [Hanzi Writer](https://hanziwriter.org) (licence MIT, fichier dans `vendor/`) et données Make Me a Hanzi (Arphic Public License). Pinyin automatique : [pinyin-pro](https://github.com/zh-lx/pinyin-pro) (licence MIT). Phrases d'exemple : [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR) ou Google Gemini (optionnel).

@@ -1,12 +1,14 @@
 'use strict';
-const VER='v19 · 1 déc. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
+const VER='v20 · 1 déc. 2026',KEY='zhcards.v1',GR=['F','E','D','C','B','A'],IV=[.007,1,3,7,14,30],DAY=864e5;
 const DRV_URL=''; // Optionnel : colle ici l'URL de ton Google Apps Script (sinon renseigne-la dans Réglages)
-const SNAP_KEY='zh.snap',SNAP_CACHE='./_cards_snapshot.json';
+const SNAP_KEY='zh.snap',SNAP_CACHE='./_cards_snapshot.json',GH_LIST_CACHE='./_gh_list.json',EX_KEY='zh.ex',EX_CACHE='./_examples.json';
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S=JSON.parse(localStorage.getItem(KEY)||'null')||{c:{},size:50,auto:true};
-let cards=[],tab='home',dd='',ddq='',tq='',sess=null,qs='',calM=null,chartN=7,loadErr='';
+let cards=[],tab='home',dd='',ddq='',tq='',sess=null,qs='',calM=null,chartN=7,loadErr='',ghErr='';
 let snap={gh:[],dr:[],drUrl:''},pendingSnap=null,loading=false;
+let exCache={},exPend={},exPool={};
+try{exCache=JSON.parse(localStorage.getItem(EX_KEY)||'{}')||{}}catch(e){exCache={}}
 const dk=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
 const save=()=>localStorage.setItem(KEY,JSON.stringify(S));
@@ -66,7 +68,10 @@ const H={
   pinyin:/^(pinyin|拼音)$|拼音|\(pinyin\)/i,
   zhuyin:/^(zhuyin|bopomofo|注音)$|注音|\(zhuyin\)/i,
   tags:/^(tags?|lesson|le[cç]on|unit|category|cat[eé]gorie|[eé]tiquettes?)$/i,
-  meaning:/^(meaning|english|anglais|英文|英語|英语|d[eé]finition|translation|traduction|sens|fran[cç]ais|french|gloss|en)$|英文|英語|\(en\)/i
+  meaning:/^(meaning|english|anglais|英文|英語|英语|d[eé]finition|translation|traduction|sens|fran[cç]ais|french|gloss|en)$|英文|英語|\(en\)/i,
+  exZh:/^(example|examples?|sentence|exemple|phrase|例句|例句中文|example[_ -]?zh|ex[_ -]?zh)$/i,
+  exPy:/^(example[_ -]?pinyin|sentence[_ -]?pinyin|ex[_ -]?pinyin|ex[_ -]?py|例句拼音)$/i,
+  exEn:/^(example[_ -]?en|example[_ -]?english|example[_ -]?meaning|example[_ -]?translation|sentence[_ -]?en|ex[_ -]?en|例句英文|例句翻譯)$/i
 };
 function toCards(rows,deck){
   const h=rows[0].map(x=>String(x??'').trim().toLowerCase()),ix={};let hasH=false;
@@ -76,7 +81,11 @@ function toCards(rows,deck){
   const les=/^(lesson|leçon|lecon|unit)$/.test(h[ix.tags]??''),tv=v=>les&&/^\d+$/.test(v)?h[ix.tags]+' '+v:v; // colonne « Lesson » = 9 → tag « lesson 9 »
   const seen={}; // un même mot présent deux fois dans le deck garde une progression séparée (id « …#2 »)
   return (hasH?rows.slice(1):rows).map(r=>{const g=k=>ix[k]==null?'':String(r[ix[k]]??'').trim(),k0=deck+'/'+g('hanzi'),n=seen[k0]=(seen[k0]||0)+1;
-    return {id:n>1?k0+'#'+n:k0,deck,hanzi:g('hanzi'),pinyin:g('pinyin'),zhuyin:g('zhuyin'),meaning:g('meaning'),tags:tv(g('tags')).split(/[;|]/).map(x=>x.trim()).filter(Boolean)}}).filter(c=>c.hanzi);
+    const o={id:n>1?k0+'#'+n:k0,deck,hanzi:g('hanzi'),pinyin:g('pinyin'),zhuyin:g('zhuyin'),meaning:g('meaning'),tags:tv(g('tags')).split(/[;|]/).map(x=>x.trim()).filter(Boolean)};
+    if(g('exZh'))o.exZh=g('exZh');
+    if(g('exPy'))o.exPy=g('exPy');
+    if(g('exEn'))o.exEn=g('exEn');
+    return o}).filter(c=>c.hanzi);
 }
 
 /* ---------- Génération automatique du Pinyin et du Zhuyin manquants ---------- */
@@ -163,26 +172,171 @@ function markNumPy(py){
     return ix<0?m:s.slice(0,ix)+TW[s[ix]][t-1]+s.slice(ix+1);
   });
 }
+function zhToPy(txt,lib){
+  if(!txt||!lib)return '';
+  const k=txt.trim();
+  if(TW_OV[k])return TW_OV[k];
+  try{
+    const arr=lib.pinyin(k,{type:'array',toneType:'symbol',nonZh:'consecutive'});
+    return arr.map(x=>x.trim()).filter(Boolean).join(' ')
+      .replace(/\s+([,.;:!?。，、；：！？)\]】）」』…])/g,'$1')
+      .replace(/([(\[【（「『])\s+/g,'$1');
+  }catch(e){return ''}
+}
 async function enrichReadings(list){
-  const needPy=list.some(c=>!c.pinyin&&han(c.hanzi).length);
+  const needPy=list.some(c=>(!c.pinyin&&han(c.hanzi).length)||(c.exZh&&!c.exPy&&han(c.exZh).length));
   const lib=needPy?await loadPinyinLib():null;
   for(const c of list){
     if(c.pinyin&&/[a-züv][1-5]\b/i.test(c.pinyin)&&!hasT(c))c.pinyin=markNumPy(c.pinyin);
-    if(!c.pinyin&&lib&&han(c.hanzi).length){
-      const k=c.hanzi.trim();
-      if(TW_OV[k])c.pinyin=TW_OV[k];
-      else{
-        const arr=lib.pinyin(k,{type:'array',toneType:'symbol',nonZh:'consecutive'});
-        c.pinyin=arr.map(x=>x.trim()).filter(Boolean).join(' ').replace(/\s+([,.;:!?)\]】）」』])/g,'$1').replace(/([(\[【（「『])\s+/g,'$1');
-      }
-    }
+    if(!c.pinyin&&lib&&han(c.hanzi).length)c.pinyin=zhToPy(c.hanzi,lib);
     if(!c.zhuyin&&c.pinyin)c.zhuyin=pyToZy(c.pinyin);
+    if(c.exZh&&!c.exPy&&lib&&han(c.exZh).length)c.exPy=zhToPy(c.exZh,lib);
   }
+}
+
+/* ---------- Phrases d'exemple (CSV/Sheet → cache local → Gemini optionnel ou Tatoeba auto) ---------- */
+const exOn=()=>S.ex!==false;
+const exKey=c=>c.hanzi.trim();
+async function loadExCache(){
+  try{
+    const c=await caches.open('hanzi-data'),m=await c.match(EX_CACHE);
+    if(m){const d=await m.json();if(d&&typeof d==='object')exCache={...d,...exCache}}
+  }catch(e){}
+}
+async function saveExCache(){
+  const ks=Object.keys(exCache);
+  if(ks.length>600)ks.slice(0,ks.length-600).forEach(k=>delete exCache[k]);
+  const txt=JSON.stringify(exCache);
+  try{localStorage.setItem(EX_KEY,txt)}catch(e){}
+  try{const c=await caches.open('hanzi-data');await c.put(EX_CACHE,new Response(txt,{headers:{'Content-Type':'application/json'}}))}catch(e){}
+}
+function getEx(c){
+  if(c.exZh)return {zh:c.exZh,py:c.exPy||'',en:c.exEn||'',src:'deck'};
+  return exCache[exKey(c)]||null;
+}
+function cleanWordForEx(hz){
+  return hz.replace(/[（(][^）)]*[）)]/g,'').split(/[/／、,;；]/)[0].trim()||hz.trim();
+}
+function highlightWord(sent,hz){
+  const w=cleanWordForEx(hz);
+  if(!w)return esc(sent);
+  const idx=sent.indexOf(w);
+  if(idx<0)return esc(sent);
+  return esc(sent.slice(0,idx))+'<mark>'+esc(sent.slice(idx,idx+w.length))+'</mark>'+esc(sent.slice(idx+w.length));
+}
+async function fetchGeminiEx(c,avoidZh){
+  const gk=(S.gkey||'').trim();if(!gk)return null;
+  const w=cleanWordForEx(c.hanzi);
+  const prompt=`Write ONE very simple, short everyday example sentence (5 to 14 characters) in Traditional Chinese (Taiwan usage, 正體中文) using the word "${w}"${c.meaning?` (English meaning: ${c.meaning})`:''}.${avoidZh?` Use a DIFFERENT sentence from: "${avoidZh}".`:''} Reply ONLY with valid JSON: {"zh":"...","py":"...","en":"..."} where "zh" is the Traditional Chinese sentence, "py" is tone-marked Pinyin with spaces, and "en" is a clear English translation.`;
+  const r=await fetchT(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(gk)}`,{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:'application/json',temperature:.8}})
+  },12000);
+  if(!r.ok)throw new Error('Gemini HTTP '+r.status);
+  const j=await r.json();
+  const txt=j?.candidates?.[0]?.content?.parts?.[0]?.text||'';
+  const m=txt.match(/\{[\s\S]*\}/);if(!m)return null;
+  const o=JSON.parse(m[0]);
+  if(!o.zh||!o.en)return null;
+  let py=(o.py||'').trim();
+  if(!py){const lib=await loadPinyinLib();py=zhToPy(o.zh,lib)}
+  return {zh:String(o.zh).trim(),py,en:String(o.en).trim(),src:'gemini'};
+}
+function extractTatoeba(j,w){
+  const arr=Array.isArray(j?.data)?j.data:Array.isArray(j?.results)?j.results:[];
+  const out=[],seen=new Set();
+  for(const s of arr){
+    const zh=String(s?.text||'').trim();
+    if(!zh||!zh.includes(w)||seen.has(zh))continue;
+    const rawTr=Array.isArray(s.translations)?s.translations.flat(2):[];
+    const enObj=rawTr.find(t=>t&&t.text&&(!t.lang||t.lang==='eng'));
+    if(!enObj)continue;
+    seen.add(zh);
+    out.push({zh,en:String(enObj.text).trim(),hant:s.script==='Hant'?1:0});
+  }
+  out.sort((a,b)=>(b.hant-a.hant)||Math.abs(a.zh.length-10)-Math.abs(b.zh.length-10));
+  return out.slice(0,8);
+}
+async function fetchTatoebaEx(c,cycle){
+  const k=exKey(c),w=cleanWordForEx(c.hanzi);
+  if(!w||!han(w).length)return null;
+  let pool=exPool[k];
+  if(!pool){
+    const urls=[
+      `https://api.tatoeba.org/unstable/sentences?lang=cmn&script=Hant&q=${encodeURIComponent(w)}&trans:lang=eng&showtrans:lang=eng&sort=words&limit=10`,
+      `https://api.tatoeba.org/unstable/sentences?lang=cmn&q=${encodeURIComponent(w)}&trans:lang=eng&showtrans:lang=eng&sort=words&limit=10`
+    ];
+    let list=[];
+    for(const u of urls){
+      try{
+        const r=await fetchT(u,{},8000);
+        if(!r.ok)continue;
+        list=extractTatoeba(await r.json(),w);
+        if(list.length)break;
+      }catch(e){}
+    }
+    pool=exPool[k]={list,i:0};
+  }
+  if(!pool.list.length)return null;
+  if(cycle)pool.i=(pool.i+1)%pool.list.length;
+  const item=pool.list[pool.i];
+  const lib=await loadPinyinLib();
+  const py=zhToPy(item.zh,lib);
+  return {zh:item.zh,py,en:item.en,src:'tatoeba'};
+}
+async function ensureEx(c,force){
+  if(!exOn()||!c||c.exZh)return;
+  const k=exKey(c);
+  if(!force&&exCache[k])return;
+  if(exPend[k])return;
+  exPend[k]=true;
+  if(sess&&sess.flip&&sess.q[0]&&exKey(sess.q[0])===k)updateExBox(c);
+  try{
+    let ex=null;
+    const prev=exCache[k]?.zh||'';
+    if((S.gkey||'').trim()){
+      try{ex=await fetchGeminiEx(c,force?prev:'')}catch(e){}
+    }
+    if(!ex)ex=await fetchTatoebaEx(c,!!force);
+    if(ex){exCache[k]=ex;saveExCache()}
+    else if(!exCache[k])exCache[k]={none:true,t:Date.now()};
+  }finally{
+    delete exPend[k];
+    if(sess&&sess.flip&&sess.q[0]&&exKey(sess.q[0])===k)updateExBox(c);
+  }
+}
+function exHtml(c){
+  if(!exOn())return '';
+  const k=exKey(c),ex=getEx(c),ld=!!exPend[k],i=cards.indexOf(c);
+  if(ld)return `<div class=exb id=exb><div class=exh><span>EXEMPLE</span></div><p class=mu style="margin:4px 0">Recherche d'un exemple…</p></div>`;
+  if(ex&&ex.zh){
+    return `<div class=exb id=exb><div class=exh><span>EXEMPLE</span><div class=exa><button onclick="speakEx(${i})" title="Écouter la phrase">🔊</button>${c.exZh?'':`<button onclick="refreshEx(${i})" title="Autre exemple">↻</button>`}</div></div><div class=exz>${highlightWord(ex.zh,c.hanzi)}</div>${ex.py?`<div class=exp>${esc(ex.py)}</div>`:''}${ex.en?`<div class=exe>${esc(ex.en)}</div>`:''}</div>`;
+  }
+  if(ex&&ex.none){
+    return `<div class=exb id=exb><div class=exh><span>EXEMPLE</span><div class=exa><button onclick="refreshEx(${i})" title="Réessayer">↻</button></div></div><p class=mu style="margin:2px 0;font-size:13px">Aucun exemple trouvé pour ce mot${(S.gkey||'').trim()?'':' (ajoute une clé Gemini gratuite dans Réglages pour en générer sur mesure)'}.</p></div>`;
+  }
+  return `<div class=exb id=exb><div class=exh><span>EXEMPLE</span></div><p class=mu style="margin:4px 0">Chargement…</p></div>`;
+}
+function updateExBox(c){
+  const el=$('#exb');if(!el)return;
+  const tmp=document.createElement('div');tmp.innerHTML=exHtml(c);
+  if(tmp.firstElementChild)el.replaceWith(tmp.firstElementChild);
+}
+function speakEx(i){const c=cards[i];if(!c)return;const ex=getEx(c);if(ex&&ex.zh)speakTxt(ex.zh)}
+function refreshEx(i){
+  const c=cards[i];if(!c||c.exZh)return;
+  const k=exKey(c);
+  if(exCache[k]&&exCache[k].none){delete exCache[k];delete exPool[k]}
+  ensureEx(c,true);
 }
 
 /* ---------- Persistance locale des decks (ouverture instantanée + résilience hors ligne) ---------- */
 const drvUrl=()=>((S.drv??DRV_URL)||'').trim();
-const cleanCard=c=>({id:c.id,deck:c.deck,hanzi:c.hanzi,pinyin:c.pinyin||'',zhuyin:c.zhuyin||'',meaning:c.meaning||'',tags:Array.isArray(c.tags)?c.tags:[]});
+const cleanCard=c=>{
+  const o={id:c.id,deck:c.deck,hanzi:c.hanzi,pinyin:c.pinyin||'',zhuyin:c.zhuyin||'',meaning:c.meaning||'',tags:Array.isArray(c.tags)?c.tags:[]};
+  if(c.exZh)o.exZh=c.exZh;if(c.exPy)o.exPy=c.exPy;if(c.exEn)o.exEn=c.exEn;
+  return o;
+};
 const snapSig=sn=>JSON.stringify([sn.drUrl,sn.gh.map(cleanCard),sn.dr.map(cleanCard)]);
 function applySnap(sn){
   if(sn)snap=sn;
@@ -213,7 +367,6 @@ async function hydrateAsync(){
       }
     }
   }catch(e){}
-  // Compatibilité avec le cache Drive des versions précédentes
   if(u){
     let data=null;
     try{const c=await caches.open('hanzi-data'),m=await c.match('./_drive_decks.json');if(m)data=await m.json()}catch(e){}
@@ -278,23 +431,61 @@ async function loadDrive(u,prevDr){
   }
   return {ok:false,cards:[]};
 }
-async function deckList(prevNames){
-  let l=null,src='';
-  const m=location.hostname.match(/^(.+)\.github\.io$/),p=location.pathname.split('/')[1],repo=p&&!p.includes('.')?p:location.hostname;
-  try{if(m){const r=await fetchT(`https://api.github.com/repos/${m[1]}/${repo}/contents/decks`,{},8000);if(r.ok){const j=await r.json();if(Array.isArray(j)){l=j.map(x=>x.name);src='api'}}}}catch(e){}
-  if(!l)try{const r=await fetchT('decks/index.json',{cache:'no-cache'},6000);if(r.ok){const j=await r.json();if(Array.isArray(j)&&(j.length||!prevNames.length)){l=j;src='index'}}}catch(e){}
-  if(l&&(src==='api'||l.length))try{localStorage.setItem('zh.decks',JSON.stringify(l))}catch(e){}
-  if(!l){
-    let cached=[];try{cached=JSON.parse(localStorage.getItem('zh.decks')||'[]')}catch(e){}
-    l=[...new Set([...(Array.isArray(cached)?cached:[]),...prevNames])];
-  }
-  return {names:l.filter(n=>/\.csv$/i.test(n)),src};
+async function cachedDeckNames(){
+  const set=new Set();
+  try{const a=JSON.parse(localStorage.getItem('zh.decks')||'[]');if(Array.isArray(a))a.forEach(x=>set.add(String(x)))}catch(e){}
+  try{
+    const c=await caches.open('hanzi-data');
+    const m=await c.match(GH_LIST_CACHE);
+    if(m){const a=await m.json();if(Array.isArray(a))a.forEach(x=>set.add(String(x)))}
+    const ks=await c.keys();
+    ks.forEach(req=>{const m2=new URL(req.url).pathname.match(/\/decks\/([^/?#]+\.csv)$/i);if(m2)set.add(decodeURIComponent(m2[1]))});
+  }catch(e){}
+  return [...set].filter(n=>/\.csv$/i.test(n));
 }
-async function loadGithub(prevGh){
+async function deckList(prevNames,forceApi){
+  let apiList=null,apiErr='',idxList=[];
+  const m=location.hostname.match(/^(.+)\.github\.io$/),p=location.pathname.split('/')[1],repo=p&&!p.includes('.')?p:location.hostname;
+  const lastTs=Number(localStorage.getItem('zh.gh_ts')||0);
+  const skipApi=!forceApi&&prevNames.length>0&&(Date.now()-lastTs)<15*60*1000;
+  // 1. Lire decks/index.json (aucune limite de requêtes sur GitHub Pages)
+  try{
+    const r=await fetchT('decks/index.json',{cache:'no-cache'},6000);
+    if(r.ok){const j=await r.json();if(Array.isArray(j))idxList=j.filter(n=>/\.csv$/i.test(String(n)))}
+  }catch(e){}
+  // 2. Interroger l'API GitHub (sauf si cache frais en arrière-plan)
+  if(m&&!skipApi){
+    try{
+      const r=await fetchT(`https://api.github.com/repos/${m[1]}/${repo}/contents/decks`,{},8000);
+      if(r.ok){
+        const j=await r.json();
+        if(Array.isArray(j))apiList=j.map(x=>x.name).filter(n=>/\.csv$/i.test(n));
+      }else{
+        apiErr=r.status===403?'limite API GitHub atteinte (HTTP 403)':'HTTP '+r.status;
+      }
+    }catch(e){apiErr=e&&e.message?e.message:'réseau indisponible'}
+  }
+  // 3. Si l'API a répondu, elle fait foi et met à jour la liste mémorisée
+  if(apiList){
+    const merged=[...new Set([...apiList,...idxList])];
+    try{localStorage.setItem('zh.decks',JSON.stringify(merged));localStorage.setItem('zh.gh_ts',String(Date.now()))}catch(e){}
+    try{const c=await caches.open('hanzi-data');await c.put(GH_LIST_CACHE,new Response(JSON.stringify(merged),{headers:{'Content-Type':'application/json'}}))}catch(e){}
+    return {names:merged,src:'api',err:''};
+  }
+  // 4. Sinon, fusionner index.json + liste mémorisée + CSV déjà en cache + decks précédents (ne jamais perdre la liste)
+  const mem=await cachedDeckNames();
+  const merged=[...new Set([...idxList,...mem,...prevNames])].filter(n=>/\.csv$/i.test(n));
+  if(merged.length)try{localStorage.setItem('zh.decks',JSON.stringify(merged))}catch(e){}
+  return {names:merged,src:idxList.length?'index':'cache',err:apiErr};
+}
+async function loadGithub(prevGh,forceApi){
   const byDeck={};
   (prevGh||[]).forEach(c=>(byDeck[c.deck]||(byDeck[c.deck]=[])).push(c));
   const prevNames=Object.keys(byDeck).map(d=>d+'.csv');
-  const {names,src}=await deckList(prevNames);
+  const {names,src,err}=await deckList(prevNames,forceApi);
+  if(err){
+    ghErr='GitHub ('+err+')'+(names.length?' — '+pl(names.length,'deck')+' chargé'+(names.length>1?'s':'')+' via index/cache.':' — liste tes fichiers .csv dans decks/index.json pour éviter la limite API GitHub.');
+  }
   if(!names.length)return src==='api'?[]:(prevGh||[]);
   const res=await Promise.all(names.map(async n=>{
     const dn=n.replace(/\.csv$/i,'');
@@ -306,16 +497,17 @@ async function loadGithub(prevGh){
     }catch(e){return byDeck[dn]||[]}
   }));
   const flat=res.flat();
+  if(!flat.length&&!ghErr&&err)ghErr='GitHub : '+err;
   return flat.length?flat:(prevGh||[]);
 }
 async function load(bg){
   if(loading&&bg)return;
   loading=true;
   try{
-    loadErr='';
+    loadErr='';ghErr='';
     const u=drvUrl(),prevGh=snap.gh||[],prevDr=u&&snap.drUrl===u?(snap.dr||[]):[];
     const [gh,drRes]=await Promise.all([
-      loadGithub(prevGh),
+      loadGithub(prevGh,!bg),
       u?loadDrive(u,prevDr):Promise.resolve({ok:true,cards:[]})
     ]);
     const dr=drRes.cards||[];
@@ -337,11 +529,12 @@ async function load(bg){
 }
 
 /* ---------- Audio (voix mandarin de l'appareil) ---------- */
-function speak(i){
-  const s=window.speechSynthesis;if(!s||!cards[i])return;s.cancel();
-  const u=new SpeechSynthesisUtterance(cards[i].hanzi);u.lang='zh-TW';u.rate=.8;
+function speakTxt(txt){
+  const s=window.speechSynthesis;if(!s||!txt)return;s.cancel();
+  const u=new SpeechSynthesisUtterance(txt);u.lang='zh-TW';u.rate=.82;
   const v=s.getVoices().find(v=>/zh[-_]TW/i.test(v.lang));if(v)u.voice=v;s.speak(u);
 }
+function speak(i){if(cards[i])speakTxt(cards[i].hanzi)}
 
 /* ---------- Tags ---------- */
 function tagIdx(i){
@@ -389,8 +582,9 @@ const fz=(c,base)=>{const n=[...c.hanzi].length,per=n>6?Math.ceil(n/2):n;return 
 function review(anim){
   if(!sess.q.length)return endV();
   const c=sess.q[0],i=cards.indexOf(c),g=gl(c),p=sess.done/sess.total*100;
+  if(exOn()){ensureEx(c,false);if(sess.q[1])ensureEx(sess.q[1],false)}
   const top=`<div class=top><button class=x onclick="quit()">✕</button><div class=bar><i style="width:${p}%"></i></div><span>${sess.done}/${sess.total}${sess.mode==='win'&&sess.fail?' · '+sess.fail+' ✗':''}</span></div>`;
-  const back=`<div class="card bk ${anim?'in':''}"><div class=big style="${fz(c,'22vw,96px')}">${esc(c.hanzi)}</div><div class=py>${esc(c.pinyin)}</div><div class=zy>${esc(c.zhuyin)}</div>${c.meaning?`<div class=mn>${esc(c.meaning)}</div>`:''}<button class=spk onclick="speak(${i})">🔊</button><div class=chips><span class="badge g${g}">${g==='N'?'Nouveau':g}</span>${tg(c).map(t=>`<span class=chip>${esc(t)}</span>`).join('')}<span class=chip onclick="tagIdx(${i})">🏷 tag</span></div></div>
+  const back=`<div class="card bk ${anim?'in':''}"><div class=bki><div class=big style="${fz(c,'20vw,86px')}">${esc(c.hanzi)}</div><div class=py>${esc(c.pinyin)}</div><div class=zy>${esc(c.zhuyin)}</div>${c.meaning?`<div class=mn>${esc(c.meaning)}</div>`:''}<button class=spk onclick="speak(${i})">🔊</button>${exHtml(c)}<div class=chips><span class="badge g${g}">${g==='N'?'Nouveau':g}</span>${tg(c).map(t=>`<span class=chip>${esc(t)}</span>`).join('')}<span class=chip onclick="tagIdx(${i})">🏷 tag</span></div></div></div>
   <div class=rate>${['Oublié','Difficile','Bien','Facile'].map((t,r)=>`<button style="background:var(--g${'FDBA'[r]})" onclick="rate(${r})">${t}<small>→ ${GR[nl(stt(c).l,r)]}</small></button>`).join('')}</div>`;
   const front=`<div class=card onclick="flip()"><div class=big style="${fz(c,'32vw,140px')}">${esc(c.hanzi)}</div><p class=mu>Touche pour retourner</p></div><div class=rate style="visibility:hidden"><button>x<small>x</small></button></div>`;
   $('#view').innerHTML=`<div class=rv>${top}${sess.flip?back:front}</div>`;
@@ -418,7 +612,7 @@ function homeV(){
       +(qz?sgb('qn',[[10,'10'],[20,'20'],[30,'30']],20,'homeV'):sm==='win'?sgb('wz',[[0,'Toutes'],[50,'50'],[80,'80'],[100,'100']],0,'homeV'):sgb('size',[[50,'50'],[80,'80'],[100,'100']],50,'homeV'));
   const goLbl=mm?(mb.length?`${pl(mb.length,'planche')} · ${mt} tuiles`:'0 planche'):pl(cnt,qz?'question':'carte');
   $('#view').innerHTML=`<h1>漢字卡</h1>${rmSeg()}`+(!cards.length
-    ?(loading?`<p class=mu>Chargement des decks…</p>`:`<p class=mu>Aucune carte chargée. Ajoute un fichier .csv dans decks/ ou configure un lien Google Drive dans Réglages, puis recharge.</p>${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`)
+    ?(loading?`<p class=mu>Chargement des decks…</p>`:`<p class=mu>Aucune carte chargée. Ajoute un fichier .csv dans decks/ ou configure un lien Google Drive dans Réglages, puis recharge.</p>${ghErr?`<p class=err>${esc(ghErr)}</p>`:''}${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}`)
     :`${lsel()}
     <p class=mu style="margin:6px 2px 0">${due} à revoir aujourd'hui · ${pl(v.length,'carte')}${qz?' · '+nq+' avec tons':mm?' · '+nm+' avec traduction':''}</p>
     ${fsel()}
@@ -439,16 +633,22 @@ function fillList(){
 }
 function setV(){
   const d={};cards.forEach(c=>d[c.deck]=(d[c.deck]||0)+1);
-  const u=drvUrl();
+  const u=drvUrl(),gk=(S.gkey||'').trim();
   $('#view').innerHTML=`<h1>Réglages</h1>
   <label class=btn style="color:var(--tx);display:flex;justify-content:space-between;align-items:center">Audio au retournement<input type=checkbox ${S.auto?'checked':''} onchange="S.auto=this.checked;save()"></label>
+  <label class=btn style="color:var(--tx);display:flex;justify-content:space-between;align-items:center">Phrases d'exemple au verso<input type=checkbox ${exOn()?'checked':''} onchange="S.ex=this.checked;save()"></label>
   <h3>Source des decks · ${u?'GitHub + Google Drive':'GitHub (decks/)'}</h3>
   <input type=url id=drvu placeholder="URL Google Apps Script (en plus de GitHub)" value="${esc(u)}" autocomplete="off" spellcheck="false">
   <button class=btn style="margin-top:8px" onclick="saveDrv()">Enregistrer la source et recharger</button>
+  ${ghErr?`<p class=err>${esc(ghErr)}</p>`:''}
   ${loadErr?`<p class=err>${esc(loadErr)}</p>`:''}
   <h3>Decks · ${cards.length} cartes</h3>
   ${Object.entries(d).map(([k,n])=>`<div class=it><div class=m>${esc(k)}</div><span class=mu>${n}</span></div>`).join('')||'<p class=mu>Aucun deck</p>'}
   <button class=btn onclick="reload()">↻ Recharger les decks</button>
+  <h3>Phrases d'exemple · ${gk?'Gemini (Taïwan)':'Tatoeba (automatique)'}</h3>
+  <input type=password id=gkey placeholder="Clé API Gemini gratuite (optionnelle)" value="${esc(gk)}" autocomplete="off" spellcheck="false">
+  <button class=btn style="margin-top:8px" onclick="saveGkey()">Enregistrer la clé Gemini</button>
+  <p class=mu style="margin:0 2px 8px">Sans clé : exemples simples automatiques via Tatoeba. Avec une clé gratuite Google AI Studio (stockée uniquement sur cet appareil) : phrases sur mesure en chinois traditionnel de Taïwan pour tous les mots.</p>
   <h3>Sauvegarde de la progression</h3>
   <button class=btn onclick="exp()">Exporter (fichier JSON)</button>
   <label class=btn>Importer une sauvegarde<input type=file accept=".json,application/json" hidden onchange="imp(this.files[0])"></label>
@@ -457,6 +657,7 @@ function setV(){
   <p class=mu style="text-align:center">Version ${VER}</p>`;
 }
 async function saveDrv(){S.drv=($('#drvu').value||'').trim();save();await reload()}
+function saveGkey(){S.gkey=($('#gkey').value||'').trim();save();Object.keys(exCache).forEach(k=>{if(exCache[k]&&exCache[k].none)delete exCache[k]});saveExCache();setV()}
 async function upd(){try{const r=await navigator.serviceWorker.getRegistrations();await Promise.all(r.map(x=>x.unregister()));const k=await caches.keys();await Promise.all(k.filter(x=>x!=='hanzi-data').map(x=>caches.delete(x)))}catch(e){}location.reload()}
 async function reload(){$('#view').innerHTML='<p class=mu>Chargement…</p>';await load(false);render()}
 function exp(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.download='hanzi-progress-'+new Date().toISOString().slice(0,10)+'.json';a.click()}
@@ -757,6 +958,7 @@ function mEnd(){
 /* ---------- Démarrage ---------- */
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;sess=null;W=null;wr=null;Q=null;mClear();M=null;dd='';flushPending();render()});
 (async()=>{
+  loadExCache();
   if(hydrateSync()){
     render();
     load(true);
