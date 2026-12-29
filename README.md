@@ -6,7 +6,7 @@ Site web installable (PWA) pour réviser des cartes en chinois traditionnel (car
 - `index.html`, `app.js`, `style.css` : l'application
 - `sw.js`, `manifest.webmanifest`, `icons/` : installation et fonctionnement hors ligne
 - `vendor/` : bibliothèque de tracé Hanzi Writer
-- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck), `decks/index.json` et optionnellement `decks/examples.json` (phrases d'exemple intégrées hors ligne)
+- `decks/` : tes fichiers `.csv` sur GitHub (un fichier = un deck) et `decks/index.json`
 
 ## Mise en ligne
 1. Crée un dépôt **public** sur GitHub (ex. `Flash-cards`).
@@ -50,7 +50,7 @@ Première ligne = en-têtes (UTF-8) :
 
 - `tags` : plusieurs tags séparés par `;`. `meaning` est optionnel.
 - En-têtes reconnus : caractère = `hanzi`, `chinese`, `chinois`, `漢字`, `正體中文(zh-tw)` ; pinyin = `pinyin`, `拼音`, `拼音(pinyin)` ; zhuyin = `zhuyin`, `bopomofo`, `注音` ; tags = `tags`, `lesson`, `leçon`, `unit`, `category` ; traduction = `meaning`, `english`, `anglais`, `英文(En)`, `definition`, `traduction`.
-- Colonnes d'exemple optionnelles : `example` (ou `例句`), `example_pinyin` (optionnel, généré automatiquement si absent) et `example_en`. Les colonnes non reconnues sont ignorées.
+- Colonnes d'exemple (lues directement depuis le CSV, sans appel Internet) : `Exemple` / `Example` (ou `例句`), `Exemple Pinyin` / `Example Pinyin` et `Example English` / `Exemple Anglais`. Les colonnes non reconnues sont ignorées.
 - **Pinyin et Zhuyin automatiques** : si une carte n'a pas de pinyin, l'application le génère automatiquement à partir du chinois traditionnel (via `pinyin-pro`, mis en cache hors ligne après le premier chargement, avec ajustements pour les prononciations usuelles de Taïwan). Si le zhuyin manque, il est généré automatiquement hors ligne à partir du pinyin (tonal ou numéroté). Les pinyin et zhuyin déjà présents dans tes fichiers ne sont jamais écrasés.
 - Une colonne `Lesson` contenant un nombre (`9`) donne le tag « lesson 9 » ; sinon la valeur est gardée telle quelle (`B3_L9`).
 - En CSV : séparateur `,` ou `;` accepté. Depuis Excel : « CSV UTF-8 ».
